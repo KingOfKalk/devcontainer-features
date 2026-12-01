@@ -42,7 +42,7 @@ Each feature has its own version and major tag, so `:1` of one feature is indepe
 
 Each feature is published as its own package `ghcr.io/kingofkalk/devcontainer-features/<feature>`.
 
-The package [`devcontainer-features`](https://github.com/KingOfKalk/devcontainer-features/pkgs/container/devcontainer-features) without a feature name is not a feature. It holds the collection metadata (`devcontainer-collection.json`) that the [Features distribution spec](https://containers.dev/implementors/features-distribution/) requires, so tools can discover all features of this collection. It is published automatically with the features.
+The package `ghcr.io/kingofkalk/devcontainer-features` without a feature name is not a feature. It holds the collection metadata (`devcontainer-collection.json`) that the [Features distribution spec](https://containers.dev/implementors/features-distribution/) requires, so tools can discover all features of this collection. It is published automatically with the features.
 
 ## Development
 
