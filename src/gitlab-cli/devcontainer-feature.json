@@ -1,6 +1,6 @@
 {
   "id": "gitlab-cli",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "GitLab CLI",
   "description": "Installs the GitLab CLI (glab) with telemetry disabled by default.",
   "documentationURL": "https://github.com/KingOfKalk/devcontainer-features/tree/main/src/gitlab-cli",
