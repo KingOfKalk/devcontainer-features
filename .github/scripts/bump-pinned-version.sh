@@ -122,7 +122,12 @@ Updates the pinned default of the \`version\` option of \`$feature\` from \`$cur
 
 - Release notes: $release_url/$tag
 - Opened by \`.github/workflows/pinned-versions.yml\`.
+- Auto-merge is on: it merges once the required checks pass.
 - Closing this PR skips $name $latest; the next newer release gets a new PR.
 EOF
 )"
-gh pr create --repo "$repo" --base main --head "$branch" --label fix --title "$title" --body "$body"
+url="$(gh pr create --repo "$repo" --base main --head "$branch" --label fix --title "$title" --body "$body")"
+echo "$url"
+# Merges once the required checks pass; update-auto-merge-prs.yml brings the
+# branch up to date when other PRs merge first.
+gh pr merge --auto --squash "$url"
