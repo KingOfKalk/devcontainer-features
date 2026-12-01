@@ -14,11 +14,11 @@
     "version": {
       "type": "string",
       "proposals": [
-        "1.132.0",
+        "1.133.0",
         "latest"
       ],
-      "default": "1.132.0",
-      "description": "glab release to install: '1.132.0', 'latest' or another version (a leading 'v' is optional)."
+      "default": "1.133.0",
+      "description": "glab release to install: '1.133.0', 'latest' or another version (a leading 'v' is optional)."
     },
     "telemetry": {
       "type": "boolean",
