@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.2](https://github.com/KingOfKalk/devcontainer-features/compare/fastcrw-v1.1.1...fastcrw-v1.1.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **fastcrw:** update crw to 0.49.5 ([#54](https://github.com/KingOfKalk/devcontainer-features/issues/54)) ([bac5e85](https://github.com/KingOfKalk/devcontainer-features/commit/bac5e85401db9a30d56ac4460911cf69d86a965a))
+
 ## [1.1.1](https://github.com/KingOfKalk/devcontainer-features/compare/fastcrw-v1.1.0...fastcrw-v1.1.1) (2026-11-24)
 
 
