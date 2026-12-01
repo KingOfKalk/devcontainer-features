@@ -42,7 +42,8 @@ Devcontainer features, published to `ghcr.io/kingofkalk/devcontainer-features/<i
 4. Register it in `release-please-config.json` (copy an existing package entry, set `component`) and in `.release-please-manifest.json` with `"0.0.0"`.
    - The first release follows from the commits.
    - Use `"release-as": "1.0.0"` only if the feature should start at 1.0.0, and remove it after that release, otherwise every later release stays `1.0.0`.
-5. Add a row to the feature table in `README.md`.
+5. Add a row to the feature table in `README.md`, linking the feature's `README.md`.
+   - Use absolute `https://github.com/KingOfKalk/devcontainer-features/blob/main/...` links: GHCR shows this README on every package page, where relative links don't resolve.
 
 ## Testing
 
