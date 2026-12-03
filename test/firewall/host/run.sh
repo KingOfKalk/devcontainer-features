@@ -171,7 +171,7 @@ inside "$c" "restart: user postStartCommand ran again" '[ "$(wc -l </tmp/user-po
 expect "restart: entrypoint logged ready twice" \
     bash -c "[ \"\$(docker logs $c 2>&1 | grep -c '^firewall: ready')\" -eq 2 ]"
 inside "$c" "restart: the marker of the earlier start is not accepted" \
-    '! FW_READY=/root/old-marker FW_READY_TIMEOUT=1 /usr/local/share/firewall/wait-ready.sh 2>/dev/null'
+    '! FW_READY_TIMEOUT=1 /usr/local/share/firewall/wait-ready.sh /root/old-marker 2>/dev/null'
 
 # Second run in place: resolv.conf already points to dnsmasq, the saved
 # upstreams are used and dnsmasq is restarted.

@@ -80,8 +80,8 @@ case "$(fw_start_id /proc/$$/stat)" in
 esac
 
 # --- wait-ready.sh: accepts only a marker of the current PID-1 start ---
-# FW_READY, FW_PID1_STAT and FW_READY_TIMEOUT point it at test files.
-wr() { FW_READY="$TMP/ready" FW_PID1_STAT="$stat" FW_READY_TIMEOUT="${1:-1}" sh ../../../src/firewall/wait-ready.sh; }
+# The arguments point it at test files; FW_READY_TIMEOUT sets the timeout.
+wr() { FW_READY_TIMEOUT="${1:-1}" sh ../../../src/firewall/wait-ready.sh "$TMP/ready" "$stat"; }
 printf '1 (sh) %s\n' "$rest" >"$stat"
 rm -f "$TMP/ready"
 assert_fails "wait-ready: no marker" wr
@@ -106,5 +106,17 @@ assert_eq "" "$(wr 0 2>&1)" "wait-ready: timeout 0 prints nothing"
 for t in abc -1 1.5 ' 5' 010 100000 99999999999999999999; do
     assert_eq "(!) firewall: invalid FW_READY_TIMEOUT '$t', using 30" "$(wr "$t" 2>&1)" "wait-ready: invalid timeout [$t]"
 done
+# The paths come only from the arguments: the former FW_READY and
+# FW_PID1_STAT variables, pointing at a valid marker, are ignored. Without
+# arguments the real /run/firewall.ready is checked; skipped where it exists
+# (inside a container with the firewall).
+printf '987654\n' >"$TMP/ready"
+assert_ok "wait-ready: the test marker is valid" wr 0
+if [ -e /run/firewall.ready ]; then
+    printf 'SKIP: wait-ready: FW_READY and FW_PID1_STAT are ignored (/run/firewall.ready exists)\n' >&2
+else
+    assert_fails "wait-ready: FW_READY and FW_PID1_STAT are ignored" \
+        env FW_READY="$TMP/ready" FW_PID1_STAT="$stat" FW_READY_TIMEOUT=0 sh ../../../src/firewall/wait-ready.sh
+fi
 
 assert_done
