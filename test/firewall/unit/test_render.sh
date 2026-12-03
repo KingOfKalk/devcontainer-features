@@ -87,8 +87,8 @@ assert_contains "$output" "hook output priority -110;" "output chain runs before
 assert_contains "$output" "ct state established,related accept" "output established"
 assert_contains "$output" "icmpv6 type {" "output essential ICMPv6"
 assert_contains "$output" "nd-neighbor-solicit" "output neighbor discovery"
-assert_contains "$output" "meta l4proto { tcp, udp } th dport 53 meta skuid 101 accept" \
-    "output dnsmasq upstream queries by uid"
+assert_contains "$output" "meta l4proto { tcp, udp } th dport 53 meta skuid { 0, 101 } accept" \
+    "output upstream queries of dnsmasq and dockerd (root) by uid"
 assert_contains "$output" "ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 accept" \
     "output queries to the local dnsmasq"
 assert_contains "$output" "meta l4proto { tcp, udp } th dport { 53, 853 } drop" \
@@ -97,8 +97,33 @@ assert_contains "$output" "oif \"lo\" accept" "output loopback"
 assert_contains "$output" "jump egress_rules" "output uses the shared egress rules"
 assert_before "$output" "ct state established,related accept" "th dport { 53, 853 } drop" \
     "established before DNS drop"
-assert_before "$output" "meta skuid 101 accept" "th dport { 53, 853 } drop" \
+assert_before "$output" "meta skuid { 0, 101 } accept" "th dport { 53, 853 } drop" \
     "dnsmasq uid before DNS drop"
+# Docker's embedded DNS listens on 127.0.0.11 at a random port too (DNAT
+# target): only dnsmasq may talk to that address at all.
+assert_contains "$output" "ip daddr 127.0.0.11 meta skuid != 101 drop" \
+    "output drops everything to 127.0.0.11 except dnsmasq"
+assert_before "$output" "ct state established,related accept" "ip daddr 127.0.0.11 meta skuid != 101 drop" \
+    "established (replies) before the 127.0.0.11 drop"
+assert_before "$output" "ip daddr 127.0.0.11 meta skuid != 101 drop" "meta skuid { 0, 101 } accept" \
+    "127.0.0.11 drop before the port 53 uid exemption (root gets no 127.0.0.11)"
+assert_before "$output" "ip daddr 127.0.0.11 meta skuid != 101 drop" "oif \"lo\" accept" \
+    "127.0.0.11 drop before loopback accept"
+# uid exemption scope: one port-53 accept and the 127.0.0.11 drop, nothing else.
+assert_eq 2 "$(count_lines "$out" "skuid")" "exactly two skuid rules in the ruleset"
+assert_eq 1 "$(count_lines "$out" "skuid { 0, 101 }")" "one uid exemption rule"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -F "skuid { 0, 101 }" | grep -c -F "th dport 53 meta")" \
+    "uid exemption only for port 53"
+assert_not_contains "$(chain_of "$out" forward)" "skuid" "forward has no uid exemption"
+# Neighbor discovery only with hop limit 255 (link-local, RFC 4861); MLD
+# only with hop limit 1 (RFC 3810).
+nd_lines="$(printf '%s\n' "$out" | grep -E 'nd-(router|neighbor)-')"
+assert_eq 2 "$(printf '%s\n' "$nd_lines" | grep -c .)" "ND rule in output and input"
+assert_eq 2 "$(printf '%s\n' "$nd_lines" | grep -c -F 'ip6 hoplimit 255 accept')" "ND rules need hop limit 255"
+mld_lines="$(printf '%s\n' "$out" | grep -E 'mld')"
+assert_eq 2 "$(printf '%s\n' "$mld_lines" | grep -c .)" "MLD rule in output and input"
+assert_eq 2 "$(printf '%s\n' "$mld_lines" | grep -c -F 'ip6 hoplimit 1 accept')" "MLD rules need hop limit 1"
+assert_eq 0 "$(printf '%s\n' "$mld_lines" | grep -c -E 'nd-(router|neighbor)-')" "MLD and ND are separate rules"
 assert_before "$output" "ip daddr 127.0.0.1 meta l4proto" "th dport { 53, 853 } drop" \
     "local dnsmasq before DNS drop"
 # Docker's embedded DNS (127.0.0.11) is on loopback: the DNS drop must come
@@ -223,6 +248,8 @@ FW_DNSMASQ_UID="dnsmasq"
 assert_fails "fw_render_nft rejects a non-numeric uid" sub_nft
 unset FW_DNSMASQ_UID
 assert_fails "fw_render_nft rejects an unset uid" sub_nft
+FW_DNSMASQ_UID=0
+assert_fails "fw_render_nft rejects uid 0 (dnsmasq never runs as root)" sub_nft
 fw_reset
 FW_EGRESS_POLICY=block
 assert_fails "fw_render_nft rejects an invalid policy" sub_nft
@@ -296,11 +323,16 @@ assert_not_contains "$out" "2001:db8::/32" "IPv6 CIDRs are not dnsmasq entries"
 # --- fw_render_dnsmasq: upstreams ---
 fw_reset
 assert_fails "fw_render_dnsmasq needs an upstream" sub_dnsmasq
-for bad in foo 1.2.3.4/8 2001:db8::/64 127.0.0.1 "" $'1.2.3.4\nserver=9.9.9.9' 'server=1.1.1.1'; do
+for bad in foo 1.2.3.4/8 2001:db8::/64 127.0.0.1 "" $'1.2.3.4\nserver=9.9.9.9' 'server=1.1.1.1' \
+    0.0.0.0 :: ::0 0::0 0:0:0:0:0:0:0:0 ::1 0::1 0:0:0:0:0:0:0:1 ::0001; do
     assert_fails "fw_render_dnsmasq rejects upstream [$bad]" sub_dnsmasq "$bad"
 done
 assert_fails "fw_render_dnsmasq rejects a bad second upstream" sub_dnsmasq 127.0.0.11 foo
 assert_ok "fw_render_dnsmasq accepts IPv6 upstream" sub_dnsmasq 2001:db8::53
+assert_ok "fw_render_dnsmasq accepts Docker's embedded DNS" sub_dnsmasq 127.0.0.11
+for good in 1:: 1::1 ::10 ::100 127.0.0.2 10.0.0.1; do
+    assert_ok "fw_render_dnsmasq accepts upstream [$good]" sub_dnsmasq "$good"
+done
 FW_EGRESS_POLICY=block
 assert_fails "fw_render_dnsmasq rejects an invalid policy" sub_dnsmasq 127.0.0.11
 out="$( (fw_render_dnsmasq foo) 2>&1 >/dev/null || true)"
