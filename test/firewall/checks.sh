@@ -62,3 +62,72 @@ udp_dns() {
 
 # no_udp_dns <server>: no reply to a UDP DNS query within 3 s.
 no_udp_dns() { ! udp_dns "$1"; }
+
+# rendered_chain <chain>: the lines of one chain of the ruleset the entrypoint
+# loaded (firewall.nft, readable by everyone; firewall_up proves it loaded),
+# for checks as a non-root remote user.
+rendered_chain() {
+    sed -n "/^[[:space:]]*chain $1 {/,/^[[:space:]]*}/p" /usr/local/share/firewall/firewall.nft
+}
+
+# rendered_has <chain> <text>: the chain contains <text>.
+rendered_has() { rendered_chain "$1" | grep -qF -- "$2"; }
+
+# rendered_order <chain> <first> <second>: both in the chain, <first> on an
+# earlier line.
+rendered_order() {
+    local out a b
+    out="$(rendered_chain "$1")"
+    a="$(printf '%s\n' "$out" | grep -nF -m1 -- "$2" | cut -d: -f1)"
+    b="$(printf '%s\n' "$out" | grep -nF -m1 -- "$3" | cut -d: -f1)"
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+
+# --- docker-in-docker (needs docker and the busybox image) ---
+
+# dockerd_up: the dockerd of docker-in-docker answers within 60 s.
+dockerd_up() {
+    local _
+    for _ in $(seq 60); do
+        docker info >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    return 1
+}
+
+# pull_busybox: pulls busybox (3 tries, Docker Hub can be flaky).
+pull_busybox() {
+    local _
+    for _ in 1 2 3; do
+        timeout 120 docker pull -q busybox >/dev/null && return 0
+        sleep 5
+    done
+    return 1
+}
+
+# nested <docker run args...>: runs a nested container (60 s at most).
+nested() { timeout 60 docker run --rm "$@"; }
+
+# nested_resolves <network> <name> [server]: in a busybox container on
+# <network>, nslookup finds an address for <name>.
+nested_resolves() {
+    local out
+    out="$(nested --network "$1" busybox nslookup "$2" ${3:+"$3"} 2>&1)" || return 1
+    printf '%s\n' "$out" | grep -q "^Name:[[:space:]]*$2"
+}
+
+# nested_nxdomain <network> <name> [server]: nslookup gets NXDOMAIN.
+nested_nxdomain() {
+    local out
+    out="$(nested --network "$1" busybox nslookup "$2" ${3:+"$3"} 2>&1)" && return 1
+    printf '%s\n' "$out" | grep -q NXDOMAIN
+}
+
+# nested_tcp <network> <host> <port>: a busybox container on <network> opens
+# a TCP connection within 5 s.
+nested_tcp() {
+    nested --network "$1" busybox nc -w 5 "$2" "$3" </dev/null >/dev/null 2>&1
+}
+
+# no_nested_tcp <network> <host> <port>: no TCP connection within 5 s.
+no_nested_tcp() { ! nested_tcp "$@"; }

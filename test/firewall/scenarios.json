@@ -67,5 +67,25 @@
         "ingressPolicy": "deny"
       }
     }
+  },
+  "with_dind": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "ghcr.io/devcontainers/features/docker-in-docker:4": {},
+      "firewall": {
+        "egressDeny": "example.com"
+      }
+    }
+  },
+  "with_dind_deny": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "ghcr.io/devcontainers/features/docker-in-docker:4": {},
+      "firewall": {
+        "egressPolicy": "deny",
+        "egressAllow": "docker.io, docker.com",
+        "ingressPolicy": "deny"
+      }
+    }
   }
 }
