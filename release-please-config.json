@@ -54,6 +54,16 @@
           "jsonpath": "$.version"
         }
       ]
+    },
+    "src/firewall": {
+      "component": "firewall",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "devcontainer-feature.json",
+          "jsonpath": "$.version"
+        }
+      ]
     }
   },
   "changelog-sections": [

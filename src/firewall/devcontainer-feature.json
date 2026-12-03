@@ -1,0 +1,67 @@
+{
+  "id": "firewall",
+  "version": "1.0.0",
+  "name": "Firewall",
+  "description": "Controls outgoing and incoming connections of the dev container by IP, CIDR and domain, as a hard boundary for AI coding agents.",
+  "documentationURL": "https://github.com/KingOfKalk/devcontainer-features/tree/main/src/firewall",
+  "keywords": [
+    "firewall",
+    "nftables",
+    "egress",
+    "ingress",
+    "agents",
+    "sandbox"
+  ],
+  "options": {
+    "egressPolicy": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "default": "allow",
+      "description": "Default for outgoing connections that match no list entry."
+    },
+    "egressAllow": {
+      "type": "string",
+      "default": "",
+      "description": "Comma-separated IPs, CIDRs and domains allowed out. A domain covers its subdomains. With egressPolicy 'deny' this is the allow list; with 'allow' it carves exceptions out of denied entries (the most specific entry wins)."
+    },
+    "egressDeny": {
+      "type": "string",
+      "default": "",
+      "description": "Comma-separated IPs, CIDRs and domains blocked out. A domain covers its subdomains."
+    },
+    "ingressPolicy": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "default": "allow",
+      "description": "Default for incoming connections that match no list entry."
+    },
+    "ingressAllow": {
+      "type": "string",
+      "default": "",
+      "description": "Comma-separated source IPs and CIDRs allowed in (no domains)."
+    },
+    "ingressDeny": {
+      "type": "string",
+      "default": "",
+      "description": "Comma-separated source IPs and CIDRs blocked (no domains)."
+    },
+    "lockSudo": {
+      "type": "boolean",
+      "default": true,
+      "description": "Remove passwordless sudo of the remote user, so the firewall is a hard boundary the agent cannot switch off."
+    }
+  },
+  "capAdd": [
+    "NET_ADMIN"
+  ],
+  "installsAfter": [
+    "ghcr.io/devcontainers/features/common-utils",
+    "ghcr.io/devcontainers/features/docker-in-docker"
+  ]
+}
