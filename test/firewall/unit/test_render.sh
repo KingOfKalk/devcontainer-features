@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# Unit tests for fw_render_nft and fw_render_dnsmasq in src/firewall/lib.sh.
+# They check the rendered text only; nft and dnsmasq accept it in the
+# real-tool checks of the feature tests.
+# shellcheck disable=SC2034 # FW_* variables are read by the sourced lib.sh
+set -u
+cd "$(dirname "$0")" || exit 1
+# shellcheck source=assert.sh
+. ./assert.sh
+# shellcheck source=../../../src/firewall/lib.sh
+. ../../../src/firewall/lib.sh
+
+fw_reset() {
+    FW_EGRESS_POLICY=allow
+    FW_INGRESS_POLICY=allow
+    FW_EGRESS_ALLOW=""
+    FW_EGRESS_DENY=""
+    FW_INGRESS_ALLOW=""
+    FW_INGRESS_DENY=""
+    FW_LOCK_SUDO=true
+    FW_DNSMASQ_UID=101
+}
+
+# line_of <text> <needle>: number of the first line of <text> containing
+# <needle>, or 0 if none does.
+line_of() {
+    local n
+    n="$(printf '%s\n' "$1" | grep -n -F -m 1 -- "$2" | cut -d: -f1)"
+    echo "${n:-0}"
+}
+
+# assert_before <text> <first> <second> <message>: both found, <first> on an
+# earlier line than <second>.
+assert_before() {
+    local a b
+    a="$(line_of "$1" "$2")"
+    b="$(line_of "$1" "$3")"
+    ASSERT_COUNT=$((ASSERT_COUNT + 1))
+    if [ "$a" -eq 0 ] || [ "$b" -eq 0 ] || [ "$a" -ge "$b" ]; then
+        fail "$4: [$2] (line $a) must come before [$3] (line $b)"
+    fi
+}
+
+# count_lines <text> <needle>: number of lines containing <needle>.
+count_lines() {
+    printf '%s\n' "$1" | grep -c -F -- "$2"
+}
+
+# chain_of <ruleset> <chain>: the lines of one chain, up to its closing brace.
+chain_of() {
+    printf '%s\n' "$1" | sed -n "/^[[:space:]]*chain $2 {/,/^[[:space:]]*}/p"
+}
+
+sub_nft() ( fw_render_nft )
+sub_dnsmasq() ( fw_render_dnsmasq "$@" )
+
+# --- fw_render_nft: empty lists, defaults ---
+fw_reset
+out="$(fw_render_nft)"
+assert_eq "table inet firewall" "$(printf '%s\n' "$out" | grep -v -e '^#' -e '^$' | sed -n 1p)" \
+    "ruleset starts by creating the table"
+assert_eq "delete table inet firewall" "$(printf '%s\n' "$out" | grep -v -e '^#' -e '^$' | sed -n 2p)" \
+    "then deletes it, so nft -f is idempotent"
+assert_contains "$out" "table inet firewall {" "full table definition follows"
+assert_contains "$out" "set egress_allow4 {" "egress_allow4 set declared"
+assert_contains "$out" "type ipv4_addr" "egress_allow4 type"
+assert_contains "$out" "set egress_allow6 {" "egress_allow6 set declared"
+assert_contains "$out" "type ipv6_addr" "egress_allow6 type"
+assert_not_contains "$out" "elements" "sets are declared empty"
+
+output="$(chain_of "$out" output)"
+input="$(chain_of "$out" input)"
+forward="$(chain_of "$out" forward)"
+egress="$(chain_of "$out" egress_rules)"
+assert_contains "$output" "hook output" "output chain hooks output"
+assert_contains "$input" "hook input" "input chain hooks input"
+assert_contains "$forward" "hook forward" "forward chain hooks forward"
+assert_not_contains "$egress" "hook" "egress_rules is a regular chain"
+assert_contains "$output" "policy accept;" "egress allow: output policy accept"
+assert_contains "$forward" "policy accept;" "egress allow: forward policy accept"
+assert_contains "$input" "policy accept;" "ingress allow: input policy accept"
+# Before Docker's DNAT (priority -100), so the DNS rules see the original
+# destination (127.0.0.11:53), not the rewritten port.
+assert_contains "$output" "hook output priority -110;" "output chain runs before NAT"
+
+# output: always-allowed rules and the DNS lockdown, in order
+assert_contains "$output" "ct state established,related accept" "output established"
+assert_contains "$output" "icmpv6 type {" "output essential ICMPv6"
+assert_contains "$output" "nd-neighbor-solicit" "output neighbor discovery"
+assert_contains "$output" "meta l4proto { tcp, udp } th dport 53 meta skuid 101 accept" \
+    "output dnsmasq upstream queries by uid"
+assert_contains "$output" "ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 accept" \
+    "output queries to the local dnsmasq"
+assert_contains "$output" "meta l4proto { tcp, udp } th dport { 53, 853 } drop" \
+    "output drops other resolvers"
+assert_contains "$output" "oif \"lo\" accept" "output loopback"
+assert_contains "$output" "jump egress_rules" "output uses the shared egress rules"
+assert_before "$output" "ct state established,related accept" "th dport { 53, 853 } drop" \
+    "established before DNS drop"
+assert_before "$output" "meta skuid 101 accept" "th dport { 53, 853 } drop" \
+    "dnsmasq uid before DNS drop"
+assert_before "$output" "ip daddr 127.0.0.1 meta l4proto" "th dport { 53, 853 } drop" \
+    "local dnsmasq before DNS drop"
+# Docker's embedded DNS (127.0.0.11) is on loopback: the DNS drop must come
+# before the loopback accept, or processes can bypass dnsmasq.
+assert_before "$output" "th dport { 53, 853 } drop" "oif \"lo\" accept" \
+    "DNS drop before loopback accept"
+assert_before "$output" "oif \"lo\" accept" "jump egress_rules" "loopback before egress rules"
+
+# input: loopback, established, ICMPv6
+assert_contains "$input" "iif \"lo\" accept" "input loopback"
+assert_contains "$input" "ct state established,related accept" "input established"
+assert_contains "$input" "icmpv6 type {" "input essential ICMPv6"
+
+# forward: established, DNS drop, egress rules
+assert_contains "$forward" "ct state established,related accept" "forward established"
+assert_contains "$forward" "meta l4proto { tcp, udp } th dport { 53, 853 } drop" \
+    "forward drops other resolvers"
+assert_before "$forward" "ct state established,related accept" "jump egress_rules" \
+    "forward established before egress rules"
+assert_before "$forward" "th dport { 53, 853 } drop" "jump egress_rules" \
+    "forward DNS drop before egress rules"
+
+# egress_rules: only the sets with empty lists
+assert_eq 2 "$(printf '%s\n' "$egress" | grep -c -E 'accept|drop')" "empty lists: only the set rules"
+assert_contains "$egress" "ip daddr @egress_allow4 accept" "egress_allow4 accept"
+assert_contains "$egress" "ip6 daddr @egress_allow6 accept" "egress_allow6 accept"
+assert_eq 0 "$(count_lines "$out" "saddr")" "empty lists: no ingress rules"
+
+# --- fw_render_nft: policies ---
+fw_reset
+FW_EGRESS_POLICY=deny
+out="$(fw_render_nft)"
+assert_contains "$(chain_of "$out" output)" "policy drop;" "egress deny: output policy drop"
+assert_contains "$(chain_of "$out" forward)" "policy drop;" "egress deny: forward policy drop"
+assert_contains "$(chain_of "$out" input)" "policy accept;" "egress deny leaves input policy"
+assert_contains "$(chain_of "$out" output)" "oif \"lo\" accept" "egress deny keeps loopback"
+assert_contains "$(chain_of "$out" output)" "th dport { 53, 853 } drop" "egress deny keeps DNS lockdown"
+fw_reset
+FW_INGRESS_POLICY=deny
+out="$(fw_render_nft)"
+assert_contains "$(chain_of "$out" input)" "policy drop;" "ingress deny: input policy drop"
+assert_contains "$(chain_of "$out" output)" "policy accept;" "ingress deny leaves output policy"
+
+# --- fw_render_nft: most specific IP/CIDR wins ---
+fw_reset
+FW_EGRESS_DENY="10.0.0.0/8"
+FW_EGRESS_ALLOW="10.1.2.3"
+egress="$(chain_of "$(fw_render_nft)" egress_rules)"
+assert_before "$egress" "ip daddr 10.1.2.3 accept" "ip daddr 10.0.0.0/8 drop" \
+    "narrower allow precedes wider deny"
+assert_before "$egress" "ip daddr 10.0.0.0/8 drop" "ip daddr @egress_allow4 accept" \
+    "explicit deny precedes learned domain IPs"
+
+fw_reset
+FW_EGRESS_DENY="10.1.2.3"
+FW_EGRESS_ALLOW="10.0.0.0/8"
+egress="$(chain_of "$(fw_render_nft)" egress_rules)"
+assert_before "$egress" "ip daddr 10.1.2.3 drop" "ip daddr 10.0.0.0/8 accept" \
+    "narrower deny precedes wider allow"
+
+fw_reset
+FW_EGRESS_DENY="1.2.3.4"
+FW_EGRESS_ALLOW="1.2.3.4"
+egress="$(chain_of "$(fw_render_nft)" egress_rules)"
+assert_before "$egress" "ip daddr 1.2.3.4 drop" "ip daddr 1.2.3.4 accept" \
+    "identical entry: drop before accept"
+
+fw_reset
+FW_EGRESS_DENY="192.168.0.0/16, 172.16.0.0/12 ,10.0.0.0/8"
+FW_EGRESS_ALLOW="192.168.1.0/24"
+egress="$(chain_of "$(fw_render_nft)" egress_rules)"
+assert_before "$egress" "192.168.1.0/24 accept" "192.168.0.0/16 drop" "/24 before /16"
+assert_before "$egress" "192.168.0.0/16 drop" "172.16.0.0/12 drop" "/16 before /12"
+assert_before "$egress" "172.16.0.0/12 drop" "10.0.0.0/8 drop" "/12 before /8"
+
+fw_reset
+FW_EGRESS_DENY="1.2.3.4,1.2.3.4 , 1.2.3.4"
+egress="$(chain_of "$(fw_render_nft)" egress_rules)"
+assert_eq 1 "$(count_lines "$egress" "ip daddr 1.2.3.4 drop")" "duplicate entries rendered once"
+
+fw_reset
+FW_EGRESS_DENY="example.com"
+FW_EGRESS_ALLOW="npmjs.org, 1.1.1.1"
+out="$(fw_render_nft)"
+assert_not_contains "$out" "example.com" "domains are not nft rules"
+assert_not_contains "$out" "npmjs.org" "allowed domains are not nft rules"
+assert_contains "$(chain_of "$out" egress_rules)" "ip daddr 1.1.1.1 accept" "IP next to a domain"
+
+# --- fw_render_nft: IPv6 ---
+fw_reset
+FW_EGRESS_DENY="2001:db8::/32"
+FW_EGRESS_ALLOW="2001:DB8::1"
+egress="$(chain_of "$(fw_render_nft)" egress_rules)"
+assert_contains "$egress" "ip6 daddr 2001:db8::/32 drop" "IPv6 CIDR deny uses ip6 daddr"
+assert_contains "$egress" "ip6 daddr 2001:db8::1 accept" "IPv6 allow uses ip6 daddr, lowercased"
+assert_before "$egress" "ip6 daddr 2001:db8::1 accept" "ip6 daddr 2001:db8::/32 drop" \
+    "IPv6: narrower allow precedes wider deny"
+assert_before "$egress" "ip6 daddr 2001:db8::/32 drop" "ip6 daddr @egress_allow6 accept" \
+    "IPv6: explicit deny precedes learned domain IPs"
+assert_not_contains "$egress" "ip daddr 2001" "IPv6 entries never use ip daddr"
+
+# --- fw_render_nft: ingress ---
+fw_reset
+FW_INGRESS_POLICY=deny
+FW_INGRESS_ALLOW="10.0.0.5, fd00::/8"
+FW_INGRESS_DENY="10.0.0.0/8,10.0.0.5"
+input="$(chain_of "$(fw_render_nft)" input)"
+assert_contains "$input" "ip saddr 10.0.0.5 accept" "ingress allow uses ip saddr"
+assert_contains "$input" "ip6 saddr fd00::/8 accept" "ingress IPv6 uses ip6 saddr"
+assert_before "$input" "ip saddr 10.0.0.5 drop" "ip saddr 10.0.0.5 accept" \
+    "ingress identical entry: drop before accept"
+assert_before "$input" "ip saddr 10.0.0.5 accept" "ip saddr 10.0.0.0/8 drop" \
+    "ingress narrower allow precedes wider deny"
+assert_before "$input" "icmpv6 type {" "ip saddr 10.0.0.5 drop" "ingress rules after ICMPv6"
+assert_not_contains "$(chain_of "$(fw_render_nft)" egress_rules)" "saddr" "ingress not in egress rules"
+
+# --- fw_render_nft: dnsmasq uid ---
+fw_reset
+FW_DNSMASQ_UID=""
+assert_fails "fw_render_nft needs FW_DNSMASQ_UID" sub_nft
+FW_DNSMASQ_UID="dnsmasq"
+assert_fails "fw_render_nft rejects a non-numeric uid" sub_nft
+unset FW_DNSMASQ_UID
+assert_fails "fw_render_nft rejects an unset uid" sub_nft
+fw_reset
+FW_EGRESS_POLICY=block
+assert_fails "fw_render_nft rejects an invalid policy" sub_nft
+
+# --- fw_render_dnsmasq: base config ---
+fw_reset
+out="$(fw_render_dnsmasq 127.0.0.11)"
+for line in no-resolv listen-address=127.0.0.1 bind-interfaces user=dnsmasq; do
+    assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F -- "$line")" "dnsmasq base line $line"
+done
+
+# --- fw_render_dnsmasq: policy allow ---
+fw_reset
+out="$(fw_render_dnsmasq 127.0.0.11 2001:db8::53)"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=127.0.0.11')" "allow: server= upstream 1"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=2001:db8::53')" "allow: server= upstream 2"
+assert_not_contains "$out" "address=/#/" "allow: no catch-all NXDOMAIN"
+assert_not_contains "$out" "server=//" "allow: no unqualified-only server"
+
+# --- fw_render_dnsmasq: policy deny ---
+fw_reset
+FW_EGRESS_POLICY=deny
+FW_EGRESS_ALLOW="npmjs.org"
+out="$(fw_render_dnsmasq 127.0.0.11 10.0.0.2)"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'address=/#/')" "deny: catch-all NXDOMAIN"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=//127.0.0.11')" "deny: unqualified names upstream 1"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=//10.0.0.2')" "deny: unqualified names upstream 2"
+assert_eq 0 "$(printf '%s\n' "$out" | grep -c -x -F 'server=127.0.0.11')" "deny: no catch-all server"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=/npmjs.org/127.0.0.11')" "deny: allowed domain upstream 1"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=/npmjs.org/10.0.0.2')" "deny: allowed domain upstream 2"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F \
+    'nftset=/npmjs.org/4#inet#firewall#egress_allow4,6#inet#firewall#egress_allow6')" \
+    "deny: allowed domain feeds the sets"
+
+# --- fw_render_dnsmasq: most specific domain wins ---
+fw_reset
+FW_EGRESS_DENY="example.com"
+FW_EGRESS_ALLOW="This.Example.COM"
+out="$(fw_render_dnsmasq 127.0.0.11)"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'address=/example.com/')" "denied domain NXDOMAIN"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=/this.example.com/127.0.0.11')" \
+    "allowed subdomain forwarded, lowercased"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F \
+    'nftset=/this.example.com/4#inet#firewall#egress_allow4,6#inet#firewall#egress_allow6')" \
+    "allowed subdomain feeds the sets"
+assert_not_contains "$out" "server=/example.com/" "denied domain is not forwarded"
+assert_not_contains "$out" "nftset=/example.com/" "denied domain has no IP set"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'server=127.0.0.11')" "allow policy forwards the rest"
+
+# identical domain on both lists: deny wins
+fw_reset
+FW_EGRESS_DENY="example.com"
+FW_EGRESS_ALLOW="EXAMPLE.com"
+out="$(fw_render_dnsmasq 127.0.0.11)"
+assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F 'address=/example.com/')" "identical domain denied"
+assert_not_contains "$out" "server=/example.com/" "identical domain not forwarded"
+assert_not_contains "$out" "nftset=/example.com/" "identical domain not in the sets"
+
+# duplicates and IPs
+fw_reset
+FW_EGRESS_ALLOW="npmjs.org,NPMJS.org, npmjs.org, 1.2.3.4, 2001:db8::/32"
+FW_EGRESS_DENY="evil.example, Evil.Example, 10.0.0.0/8"
+out="$(fw_render_dnsmasq 127.0.0.11)"
+assert_eq 1 "$(count_lines "$out" "nftset=/npmjs.org/")" "duplicate allowed domain rendered once"
+assert_eq 1 "$(count_lines "$out" "server=/npmjs.org/")" "duplicate allowed domain forwarded once"
+assert_eq 1 "$(count_lines "$out" "address=/evil.example/")" "duplicate denied domain rendered once"
+assert_not_contains "$out" "1.2.3.4" "IPs are not dnsmasq entries"
+assert_not_contains "$out" "10.0.0.0" "CIDRs are not dnsmasq entries"
+assert_not_contains "$out" "2001:db8::/32" "IPv6 CIDRs are not dnsmasq entries"
+
+# --- fw_render_dnsmasq: upstreams ---
+fw_reset
+assert_fails "fw_render_dnsmasq needs an upstream" sub_dnsmasq
+for bad in foo 1.2.3.4/8 2001:db8::/64 127.0.0.1 "" $'1.2.3.4\nserver=9.9.9.9' 'server=1.1.1.1'; do
+    assert_fails "fw_render_dnsmasq rejects upstream [$bad]" sub_dnsmasq "$bad"
+done
+assert_fails "fw_render_dnsmasq rejects a bad second upstream" sub_dnsmasq 127.0.0.11 foo
+assert_ok "fw_render_dnsmasq accepts IPv6 upstream" sub_dnsmasq 2001:db8::53
+FW_EGRESS_POLICY=block
+assert_fails "fw_render_dnsmasq rejects an invalid policy" sub_dnsmasq 127.0.0.11
+out="$( (fw_render_dnsmasq foo) 2>&1 >/dev/null || true)"
+assert_contains "$out" "(!) firewall:" "upstream error uses fw_err format"
+
+assert_done
