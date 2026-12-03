@@ -4,7 +4,8 @@
 # "devcontainer features test" cannot express:
 # - start on a user-defined network (Docker's embedded DNS 127.0.0.11 as
 #   upstream) in policy deny, the start gate, a restart and a second run of
-#   the entrypoint in place (resolv.conf already points to dnsmasq)
+#   the entrypoint in place (resolv.conf already points to dnsmasq), a
+#   switch to the default bridge and back (the upstreams are re-read)
 # - only dnsmasq reaches 127.0.0.11 (root is redirected to dnsmasq); a ready
 #   marker of an earlier start is not accepted
 # - fail closed: (a) without NET_ADMIN the container stops within 15 s;
@@ -157,8 +158,8 @@ healthy "start"
 inside "$c" "start: user postStartCommand ran once" '[ "$(wc -l </tmp/user-post-start)" -eq 1 ]'
 inside "$c" "start: keep the marker of this start" 'cp /run/firewall.ready /root/old-marker'
 
-# Restart through the CLI: Docker may rewrite resolv.conf, the entrypoint and
-# the start gate run again.
+# Restart through the CLI: Docker rewrites resolv.conf on every start, the
+# entrypoint (re-reading the upstreams) and the start gate run again.
 docker stop "$c" >/dev/null
 if devcontainer up --workspace-folder "$work" >"$log" 2>&1; then
     ok "restart: devcontainer up"
@@ -170,13 +171,38 @@ healthy "restart"
 inside "$c" "restart: user postStartCommand ran again" '[ "$(wc -l </tmp/user-post-start)" -eq 2 ]'
 expect "restart: entrypoint logged ready twice" \
     bash -c "[ \"\$(docker logs $c 2>&1 | grep -c '^firewall: ready')\" -eq 2 ]"
+expect "restart: both starts read the upstreams from /etc/resolv.conf" \
+    bash -c "[ \"\$(docker logs $c 2>&1 | grep -c '^firewall: upstream nameservers from /etc/resolv.conf\$')\" -eq 2 ]"
 inside "$c" "restart: the marker of the earlier start is not accepted" \
     '! FW_READY_TIMEOUT=1 /usr/local/share/firewall/wait-ready.sh /root/old-marker 2>/dev/null'
 
 # Second run in place: resolv.conf already points to dnsmasq, the saved
 # upstreams are used and dnsmasq is restarted.
 inside "$c" "in place: entrypoint runs again" '/usr/local/share/firewall/entrypoint.sh >/tmp/rerun.log 2>&1; cat /tmp/rerun.log; grep -q "^firewall: ready" /tmp/rerun.log'
+inside "$c" "in place: logged the use of the saved upstreams" 'grep -q "^firewall: /etc/resolv.conf already points to dnsmasq .*: using the upstream nameservers saved in " /tmp/rerun.log'
 healthy "in place"
+
+# Network switch: Docker writes a new resolv.conf when a stopped container
+# starts on other networks, so the upstreams follow the network. Default
+# bridge: no embedded DNS (127.0.0.11), the host's resolvers instead. Then
+# back to the user-defined network, so the later cases run unchanged.
+docker stop "$c" >/dev/null
+expect "network switch: user network -> default bridge, start" \
+    bash -c "docker network disconnect $net $c && docker network connect bridge $c && docker start $c >/dev/null"
+inside "$c" "network switch: ready on the default bridge" '/usr/local/share/firewall/wait-ready.sh'
+inside "$c" "network switch: saved upstreams are the new ones (no 127.0.0.11)" \
+    'grep -q "^nameserver " /usr/local/share/firewall/upstream-resolv.conf && ! grep -qx "nameserver 127.0.0.11" /usr/local/share/firewall/upstream-resolv.conf'
+inside "$c" "network switch: dns_upstream4 has no 127.0.0.11" \
+    's="$(nft list set inet firewall dns_upstream4)" && ! grep -q 127.0.0.11 <<<"$s"'
+inside "$c" "network switch: allowed domain resolves" 'getent hosts registry.npmjs.org >/dev/null'
+inside "$c" "network switch: example.com NXDOMAIN" 'rc=0; getent hosts example.com || rc=$?; [ "$rc" -eq 2 ]'
+expect "network switch: the start read the upstreams from /etc/resolv.conf" \
+    bash -c "[ \"\$(docker logs $c 2>&1 | grep -c '^firewall: upstream nameservers from /etc/resolv.conf\$')\" -eq 3 ]"
+docker stop "$c" >/dev/null
+expect "network switch: default bridge -> user network, start" \
+    bash -c "docker network disconnect bridge $c && docker network connect $net $c && docker start $c >/dev/null"
+inside "$c" "back on the user network: ready" '/usr/local/share/firewall/wait-ready.sh'
+healthy "back on the user network"
 
 # The PID-1 command of the CLI, to start the image with other options.
 built="$(docker inspect -f '{{.Config.Image}}' "$c")"

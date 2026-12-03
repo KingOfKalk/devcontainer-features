@@ -549,7 +549,9 @@ fw_resolv_nameservers() {
 
 # fw_resolv_is_local <file>: true if the resolv.conf points to dnsmasq only
 # (every nameserver is 127.0.0.1, at least one): the entrypoint already ran
-# in this container and the original upstreams are in the saved copy.
+# in this container (a second run within one start, or a shared network
+# namespace whose resolv.conf the other container's start did not rewrite)
+# and the original upstreams are in the saved copy.
 fw_resolv_is_local() {
     local ns found=false
     while IFS= read -r ns; do
