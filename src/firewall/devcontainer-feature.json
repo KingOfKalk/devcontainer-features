@@ -1,6 +1,6 @@
 {
   "id": "firewall",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "Firewall",
   "description": "Controls outgoing and incoming connections of the dev container by IP, CIDR and domain, as a hard boundary for AI coding agents.",
   "documentationURL": "https://github.com/KingOfKalk/devcontainer-features/tree/main/src/firewall",
