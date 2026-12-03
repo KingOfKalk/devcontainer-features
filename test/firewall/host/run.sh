@@ -11,6 +11,10 @@
 #   (b) with a broken dnsmasq it keeps running in lock-down (no outbound
 #   TCP, no DNS via 127.0.0.11, no ready marker, wait-ready.sh fails);
 #   (c) a failure in a running container stops its dnsmasq and locks down
+# - (d) docker-in-docker (mcr base image + docker-in-docker:4): connections
+#   from sibling containers to a nested container's published port follow
+#   the ingress rules, in egress allow and in egress deny; the dnsmasq on
+#   the bridge gateway is not reachable from eth0
 # (a) and (b) start the built image with the PID-1 command the devcontainer
 # CLI used for the first container, so the entrypoint runs as in a real start.
 # All cases run; failures are reported at the end.
@@ -21,6 +25,9 @@ feature="$(cd "$(dirname "$0")/../../../src/firewall" && pwd)"
 work="$(mktemp -d)"
 log="$work.log"
 net="firewall-host-test-$$"
+dwork="$(mktemp -d)"
+dnet="firewall-host-dind-$$"
+dvols=""
 label="firewall-host-test=$$"
 failed=()
 
@@ -29,16 +36,26 @@ cleanup() {
     # Two queries: several label filters in one query must all match.
     ids="$(
         docker ps -aq --filter "label=devcontainer.local_folder=$work"
+        docker ps -aq --filter "label=devcontainer.local_folder=$dwork"
         docker ps -aq --filter "label=$label"
     )"
     # shellcheck disable=SC2086 # one id per word
     [ -z "$ids" ] || docker rm -f $ids >/dev/null
     docker network rm "$net" >/dev/null 2>&1
-    # The images the devcontainer CLI built for this run (named after $work).
-    ids="$(docker images -q --filter "reference=vsc-$(basename "$work" | tr '[:upper:]' '[:lower:]')-*")"
+    docker network rm "$dnet" >/dev/null 2>&1
+    # The volumes docker-in-docker created for its container.
+    # shellcheck disable=SC2086 # one name per word
+    [ -z "$dvols" ] || docker volume rm $dvols >/dev/null
+    # The images the devcontainer CLI built for this run (named after the
+    # workspace folders).
+    ids="$(
+        for w in "$work" "$dwork"; do
+            docker images -q --filter "reference=vsc-$(basename "$w" | tr '[:upper:]' '[:lower:]')-*"
+        done
+    )"
     # shellcheck disable=SC2086 # one id per word
     [ -z "$ids" ] || docker rmi -f $ids >/dev/null
-    rm -rf "$work" "$log"
+    rm -rf "$work" "$dwork" "$log"
 }
 trap cleanup EXIT
 
@@ -217,6 +234,83 @@ lockdown "$b" "broken dnsmasq"
 # A marker that is not of this start (e.g. left in /run) does not open the gate.
 inside "$b" "broken dnsmasq: wait-ready.sh fails after 30 s, even with a stale marker" \
     'echo 1 >/run/firewall.ready; ! /usr/local/share/firewall/wait-ready.sh'
+
+# (d) docker-in-docker: the dev container (10.231.231.2) runs a nested httpd
+# published on 18080. Sibling containers connect to that port; Docker's DNAT
+# in the dev container forwards them to the nested container (forward chain,
+# eth0 -> docker0). Only the ingress-allowed sibling (.10) gets in, in egress
+# allow and egress deny. ingressAllow needs a fixed subnet.
+echo "== docker-in-docker: inbound to nested containers"
+sub=10.231.231
+mkdir -p "$dwork/.devcontainer"
+cp -r "$feature" "$dwork/.devcontainer/firewall"
+jq -n --arg net "$dnet" --arg sub "$sub" '
+    {
+        image: "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+        runArgs: ["--network=\($net)", "--ip=\($sub).2"],
+        features: {
+            "ghcr.io/devcontainers/features/docker-in-docker:4": {},
+            "./firewall": { ingressPolicy: "deny", ingressAllow: "\($sub).10" }
+        }
+    }' >"$dwork/.devcontainer/devcontainer.json"
+d=""
+if docker network create --subnet "$sub.0/24" "$dnet" >/dev/null &&
+    docker pull -q busybox >/dev/null &&
+    devcontainer up --workspace-folder "$dwork" >"$log" 2>&1; then
+    d="$(docker ps -q --filter "label=devcontainer.local_folder=$dwork")"
+    dvols="$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$d")"
+    ok "dind: devcontainer up"
+else
+    cat "$log"
+    fail "dind: devcontainer up"
+fi
+
+# from <last octet> <command...>: runs a busybox command in a sibling
+# container with the address $sub.<last octet>.
+from() {
+    local ip="$sub.$1"
+    shift
+    # Not $label: expect() has a local of that name.
+    timeout 60 docker run --rm --label "firewall-host-test=$$" --network "$dnet" --ip "$ip" "$@"
+}
+# web <last octet>: the sibling fetches the nested httpd's published port.
+web() { from "$1" busybox wget -q -T 5 -O /dev/null "http://$sub.2:18080/hostname"; }
+no_web() { ! web "$1"; }
+
+# phase <name>: the allowed sibling gets in, the other one does not.
+phase() {
+    expect "dind $1: ingress-allowed sibling reaches the nested published port" web 10
+    expect "dind $1: other sibling does not" no_web 11
+}
+
+if [ -n "$d" ]; then
+    inside "$d" "dind: nested httpd published on 18080" '
+        for _ in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
+        docker pull -q busybox >/dev/null &&
+            docker run -d --name web -p 18080:8080 busybox httpd -f -p 8080 -h /etc >/dev/null &&
+            sleep 1 && curl -sf -o /dev/null --max-time 5 http://127.0.0.1:18080/hostname'
+    phase "egress allow"
+    # Same container in egress deny: re-render the ruleset as the build would.
+    inside "$d" "dind: egress deny in place" '
+        cd /usr/local/share/firewall &&
+            sed -i "s/^FW_EGRESS_POLICY=.*/FW_EGRESS_POLICY=deny/" feature.env &&
+            . ./lib.sh && . ./feature.env && fw_render_nft >firewall.nft &&
+            ./entrypoint.sh >/root/deny.log 2>&1
+        cat /root/deny.log
+        grep -q "^firewall: ready (egress deny, ingress deny" /root/deny.log'
+    phase "egress deny"
+    # Strict host: the bridge gateway (dnsmasq listens there) routed via eth0.
+    gw0="$(docker exec "$d" docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' bridge)"
+    via() { from 10 --cap-add NET_ADMIN busybox sh -c "ip route add $gw0 via $sub.2 && $1"; }
+    expect "dind: control: published port via the routed bridge gateway" \
+        via "wget -q -T 5 -O /dev/null http://$gw0:18080/hostname"
+    # Any answer (also NXDOMAIN) means dnsmasq was reached. A guard, not proof
+    # of the nft rule alone: locally the query got no answer without the rule
+    # either (dnsmasq or Docker drops it too).
+    dns_answer() { via "timeout 10 nslookup example.com $gw0 2>&1 | grep -qE 'NXDOMAIN|^Name:'"; }
+    no_dns_answer() { ! dns_answer; }
+    expect "dind: no DNS to dnsmasq on the bridge gateway from eth0" no_dns_answer
+fi
 
 if [ "${#failed[@]}" -gt 0 ]; then
     printf 'Failed: %s\n' "${failed[@]}"

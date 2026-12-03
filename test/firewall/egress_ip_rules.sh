@@ -22,9 +22,9 @@ check "egress: IPv6 allow inside a denied CIDR" \
 check "egress: static rules before the domain sets" \
     chain_order egress_rules "ip6 daddr 2001:db8::/32 drop" "ip daddr @egress_allow4 accept"
 check "ingress: IPv4 allow inside a denied CIDR" \
-    chain_order input "ip saddr 198.51.100.7 accept" "ip saddr 198.51.100.0/24 drop"
+    chain_order ingress_rules "ip saddr 198.51.100.7 accept" "ip saddr 198.51.100.0/24 drop"
 check "ingress: IPv6 allow inside a denied CIDR" \
-    chain_order input "ip6 saddr 2001:db8:dead::7 accept" "ip6 saddr 2001:db8:dead::/48 drop"
+    chain_order ingress_rules "ip6 saddr 2001:db8:dead::7 accept" "ip6 saddr 2001:db8:dead::/48 drop"
 check "output and forward use the egress rules" \
     bash -c 'nft list chain inet firewall output | grep -q "jump egress_rules" && nft list chain inet firewall forward | grep -q "jump egress_rules"'
 check "no TCP to the denied 1.1.1.1:443" no_tcp 1.1.1.1 443

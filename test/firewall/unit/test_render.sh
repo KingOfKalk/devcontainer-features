@@ -210,8 +210,18 @@ assert_contains "$input" 'iifname "docker0" meta l4proto { tcp, udp } th dport 5
 assert_contains "$input" 'iifname "br-*" meta l4proto { tcp, udp } th dport 53 accept' \
     "input: DNS from user-defined networks"
 assert_eq 2 "$(count_lines "$input" "iifname")" "input: only the two bridge DNS rules"
-assert_before "$input" 'iifname "docker0"' "ip saddr 10.0.0.0/8 accept" \
-    "input: nested DNS before the ingress rules"
+ingress="$(chain_of "$out" ingress_rules)"
+assert_contains "$input" 'meta l4proto { tcp, udp } th dport 53 fib daddr . iif type != local drop' \
+    "input: DNS to an address of another interface (bridge gateway via eth0) dropped"
+assert_before "$input" 'iifname "br-*" meta l4proto' 'fib daddr . iif type != local drop' \
+    "input: bridge DNS accepted before the strict-host DNS drop"
+assert_before "$input" 'fib daddr . iif type != local drop' "jump ingress_rules" \
+    "input: strict-host DNS drop before the ingress rules"
+assert_before "$input" 'iifname "docker0"' "jump ingress_rules" "input: nested DNS before the ingress rules"
+assert_contains "$ingress" "ip saddr 10.0.0.0/8 accept" "ingress_rules: the ingress list"
+assert_not_contains "$ingress" "hook" "ingress_rules is a regular chain"
+assert_eq "drop" "$(printf '%s\n' "$ingress" | grep -v -e '^[[:space:]]*}' | tail -n 1 | tr -d '[:space:]')" \
+    "ingress_rules: ends with the ingress policy (deny), never falls through"
 assert_contains "$input" "policy drop;" "ingress deny still drops the rest"
 # forward: traffic within the bridges, before the DNS drop and egress rules.
 assert_contains "$forward" 'iifname "docker0" oifname "docker0" accept' "forward: within the default bridge"
@@ -221,7 +231,17 @@ assert_before "$forward" "ct state established,related accept" 'iifname "docker0
 assert_before "$forward" 'iifname "br-*" oifname "br-*" accept' "th dport { 53, 853 } drop" \
     "forward: bridge-local traffic before the DNS drop"
 assert_before "$forward" "th dport { 53, 853 } drop" "jump egress_rules" "forward: DNS drop before egress rules"
-assert_eq 2 "$(count_lines "$forward" "iifname")" "forward: no other interface exceptions"
+# Inbound to nested containers (published ports via Docker's DNAT, or routed
+# to their IPs) from anywhere but a bridge follows the ingress rules.
+assert_contains "$forward" 'iifname != "docker0" iifname != "br-*" oifname "docker0" jump ingress_rules' \
+    "forward: inbound to the default bridge uses the ingress rules"
+assert_contains "$forward" 'iifname != "docker0" iifname != "br-*" oifname "br-*" jump ingress_rules' \
+    "forward: inbound to user-defined networks uses the ingress rules"
+assert_before "$forward" 'iifname "br-*" oifname "br-*" accept' 'oifname "docker0" jump ingress_rules' \
+    "forward: bridge-local traffic before the ingress jump"
+assert_before "$forward" 'oifname "br-*" jump ingress_rules' "th dport { 53, 853 } drop" \
+    "forward: ingress jump before the DNS drop (inbound DNS to a nested server is ingress)"
+assert_eq 4 "$(count_lines "$forward" "iifname")" "forward: no other interface exceptions"
 assert_contains "$forward" "policy drop;" "forward: egress deny drops the rest"
 # output: this container to its nested containers (also docker-proxy for
 # published ports), after the DNS drop.
@@ -328,15 +348,30 @@ fw_reset
 FW_INGRESS_POLICY=deny
 FW_INGRESS_ALLOW="10.0.0.5, fd00::/8"
 FW_INGRESS_DENY="10.0.0.0/8,10.0.0.5"
-input="$(chain_of "$(fw_render_nft)" input)"
-assert_contains "$input" "ip saddr 10.0.0.5 accept" "ingress allow uses ip saddr"
-assert_contains "$input" "ip6 saddr fd00::/8 accept" "ingress IPv6 uses ip6 saddr"
-assert_before "$input" "ip saddr 10.0.0.5 drop" "ip saddr 10.0.0.5 accept" \
+out="$(fw_render_nft)"
+input="$(chain_of "$out" input)"
+ingress="$(chain_of "$out" ingress_rules)"
+assert_contains "$ingress" "ip saddr 10.0.0.5 accept" "ingress allow uses ip saddr"
+assert_contains "$ingress" "ip6 saddr fd00::/8 accept" "ingress IPv6 uses ip6 saddr"
+assert_before "$ingress" "ip saddr 10.0.0.5 drop" "ip saddr 10.0.0.5 accept" \
     "ingress identical entry: drop before accept"
-assert_before "$input" "ip saddr 10.0.0.5 accept" "ip saddr 10.0.0.0/8 drop" \
+assert_before "$ingress" "ip saddr 10.0.0.5 accept" "ip saddr 10.0.0.0/8 drop" \
     "ingress narrower allow precedes wider deny"
-assert_before "$input" "icmpv6 type {" "ip saddr 10.0.0.5 drop" "ingress rules after ICMPv6"
-assert_not_contains "$(chain_of "$(fw_render_nft)" egress_rules)" "saddr" "ingress not in egress rules"
+assert_before "$ingress" "ip saddr 10.0.0.0/8 drop" "ip6 saddr fd00::/8 accept" "ingress rules keep their order"
+assert_eq 0 "$(count_lines "$input" "saddr")" "input: the ingress list lives in ingress_rules only"
+assert_eq 0 "$(count_lines "$(chain_of "$out" forward)" "saddr")" "forward: the ingress list only via ingress_rules"
+assert_eq 1 "$(count_lines "$input" "jump ingress_rules")" "input uses the ingress rules once"
+assert_before "$input" "icmpv6 type {" "jump ingress_rules" "ingress rules after ICMPv6"
+assert_eq "jump ingress_rules" "$(printf '%s\n' "$input" | grep -v -e '^[[:space:]]*}' | tail -n 1 | sed 's/^[[:space:]]*//')" \
+    "input: the ingress rules are the last rule"
+assert_eq "drop" "$(printf '%s\n' "$ingress" | grep -v -e '^[[:space:]]*}' | tail -n 1 | tr -d '[:space:]')" \
+    "ingress deny: ingress_rules ends with drop"
+assert_not_contains "$(chain_of "$out" egress_rules)" "saddr" "ingress not in egress rules"
+fw_reset
+ingress="$(chain_of "$(fw_render_nft)" ingress_rules)"
+assert_eq "accept" "$(printf '%s\n' "$ingress" | grep -v -e '^[[:space:]]*}' | tail -n 1 | tr -d '[:space:]')" \
+    "ingress allow: ingress_rules ends with accept"
+assert_eq 1 "$(printf '%s\n' "$ingress" | grep -c -E 'accept|drop')" "ingress allow, empty lists: only the verdict"
 
 # --- fw_render_nft: dnsmasq uid ---
 fw_reset

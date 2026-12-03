@@ -298,6 +298,15 @@ fw_render_nft() {
     done < <(fw_ip_rules daddr "${FW_EGRESS_ALLOW:-}" "${FW_EGRESS_DENY:-}")
     fw_rules 'ip daddr @egress_allow4 accept' 'ip6 daddr @egress_allow6 accept'
     fw_block '}' '' \
+        '# Ingress IP/CIDR entries (most specific first), then the ingress policy:' \
+        '# always a verdict, never falls through. Shared by input and forward' \
+        '# (connections to nested containers, e.g. their published ports).' \
+        'chain ingress_rules {'
+    while IFS= read -r rule; do
+        fw_rules "$rule"
+    done < <(fw_ip_rules saddr "${FW_INGRESS_ALLOW:-}" "${FW_INGRESS_DENY:-}")
+    fw_rules "$(fw_policy "${FW_INGRESS_POLICY:-}")"
+    fw_block '}' '' \
         '# Priority -110: after conntrack (-200), before the DNAT (-100) of' \
         "# Docker's embedded DNS server 127.0.0.11, so the rules see the" \
         '# destination the process asked for. Only dnsmasq resolves; other' \
@@ -319,6 +328,8 @@ fw_render_nft() {
         "$established" \
         "$nd" \
         "$mld" \
+        '# Redirected to dnsmasq by root_dns. IPv4 only: this rule exists to pass' \
+        '# the 127.0.0.11 drop below; IPv6 upstreams pass via the uid-0 rule.' \
         'meta skuid 0 ip daddr @dns_upstream4 meta l4proto { tcp, udp } th dport 53 accept' \
         "ip daddr 127.0.0.11 meta skuid != $uid drop" \
         "meta l4proto { tcp, udp } th dport 53 meta skuid { 0, $uid } accept" \
@@ -332,11 +343,15 @@ fw_render_nft() {
         '# Nested containers (docker-in-docker): traffic within the Docker' \
         "# bridges stays local (Docker's own rules isolate its networks from each" \
         '# other); everything else they send passes the same egress rules.' \
+        '# Connections to them from anywhere else (published ports through' \
+        "# Docker's DNAT, or routed to their IPs) are ingress: the ingress rules." \
         'chain forward {'
     fw_rules "type filter hook forward priority 0; policy $(fw_policy "${FW_EGRESS_POLICY:-}");" \
         "$established" \
         'iifname "docker0" oifname "docker0" accept' \
         'iifname "br-*" oifname "br-*" accept' \
+        'iifname != "docker0" iifname != "br-*" oifname "docker0" jump ingress_rules' \
+        'iifname != "docker0" iifname != "br-*" oifname "br-*" jump ingress_rules' \
         "$dns_drop" \
         'jump egress_rules'
     fw_block '}' '' \
@@ -355,6 +370,8 @@ fw_render_nft() {
     fw_block '}' '' \
         '# From the Docker bridges only DNS to dnsmasq (see nested_dns); other' \
         '# traffic of nested containers to this one follows the ingress rules.' \
+        '# DNS to an address of another interface is dropped (strict host): the' \
+        '# dnsmasq on the bridge gateways is not reachable from eth0.' \
         'chain input {'
     fw_rules "type filter hook input priority 0; policy $(fw_policy "${FW_INGRESS_POLICY:-}");" \
         'iif "lo" accept' \
@@ -362,10 +379,9 @@ fw_render_nft() {
         "$nd" \
         "$mld" \
         'iifname "docker0" meta l4proto { tcp, udp } th dport 53 accept' \
-        'iifname "br-*" meta l4proto { tcp, udp } th dport 53 accept'
-    while IFS= read -r rule; do
-        fw_rules "$rule"
-    done < <(fw_ip_rules saddr "${FW_INGRESS_ALLOW:-}" "${FW_INGRESS_DENY:-}")
+        'iifname "br-*" meta l4proto { tcp, udp } th dport 53 accept' \
+        'meta l4proto { tcp, udp } th dport 53 fib daddr . iif type != local drop' \
+        'jump ingress_rules'
     printf '%s\n' $'\t}' '}'
 }
 
