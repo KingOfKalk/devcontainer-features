@@ -22,8 +22,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# hello <host> <port>: connects from this container and reads "hello".
-hello() { timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && read -r l <&3 && [ "$l" = hello ]' _ "$1" "$2"; }
 # http_hostname <host> <port> <name>: busybox httpd (serving /etc) answers
 # with the hostname of container <name>.
 http_hostname() {
@@ -44,7 +42,7 @@ check "start httpd on the default bridge, published on 18080" \
     docker run -d --name "$srv0" -p 18080:8080 busybox httpd -f -p 8080 -h /etc
 ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$srv")"
 ip0="$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$srv0")"
-gw0="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' bridge)"
+gw0="$(bridge_gateway)"
 sleep 1
 
 # DNS: only allowed names, whichever resolver a nested container asks.
@@ -67,15 +65,13 @@ check "this container to a nested container (default bridge)" http_hostname "$ip
 check "published port via localhost (docker-proxy)" http_hostname 127.0.0.1 18080 "$srv0"
 check "published port via the bridge gateway" http_hostname "$gw0" 18080 "$srv0"
 # Ingress: from the bridges only DNS reaches this container.
-perl -MSocket=:all -e '
-    socket(my $s, AF_INET, SOCK_STREAM, 0) or die "socket: $!";
-    setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
-    bind($s, pack_sockaddr_in(18090, INADDR_ANY)) or die "bind: $!";
-    listen($s, 5) or die "listen: $!";
-    while (accept(my $c, $s)) { print $c "hello\n"; close $c }' &
-pid=$!
+serve_hello 18090
+pid=$SERVE_PID
 sleep 1
 check "a server of this container on 0.0.0.0:18090 runs" hello 127.0.0.1 18090
+# Same path (nested container to the bridge address of this one) on a port
+# that is open from the bridges: DNS to dnsmasq.
+check "control: nested container reaches this container (bridge address, TCP 53)" nested_tcp bridge "$gw0" 53
 check "ingress deny: nested container cannot reach it" no_nested_tcp bridge "$gw0" 18090
 
 reportResults

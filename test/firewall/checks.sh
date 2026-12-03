@@ -131,3 +131,22 @@ nested_tcp() {
 
 # no_nested_tcp <network> <host> <port>: no TCP connection within 5 s.
 no_nested_tcp() { ! nested_tcp "$@"; }
+
+# serve_hello <port>: a background TCP server on 0.0.0.0:<port> that answers
+# "hello"; its PID goes to SERVE_PID.
+serve_hello() {
+    perl -MSocket=:all -e '
+        socket(my $s, AF_INET, SOCK_STREAM, 0) or die "socket: $!";
+        setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
+        bind($s, pack_sockaddr_in($ARGV[0], INADDR_ANY)) or die "bind: $!";
+        listen($s, 5) or die "listen: $!";
+        while (accept(my $c, $s)) { print $c "hello\n"; close $c }' "$1" &
+    # shellcheck disable=SC2034 # read by the scenario scripts
+    SERVE_PID=$!
+}
+
+# hello <host> <port>: connects from this container and reads "hello".
+hello() { timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && read -r l <&3 && [ "$l" = hello ]' _ "$1" "$2"; }
+
+# bridge_gateway: the address of this container on the default bridge.
+bridge_gateway() { docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' bridge; }

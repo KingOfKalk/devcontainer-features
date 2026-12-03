@@ -20,7 +20,11 @@ input_bridges_dns_only() {
     [ "$(rendered_chain input | grep -c iifname)" = 2 ] &&
         [ "$(rendered_chain input | grep iifname | grep -c "th dport 53 accept")" = 2 ]
 }
-cleanup() { docker network rm "$net" >/dev/null 2>&1 || true; }
+SERVE_PID=""
+cleanup() {
+    docker network rm "$net" >/dev/null 2>&1 || true
+    [ -z "$SERVE_PID" ] || kill "$SERVE_PID" 2>/dev/null || true
+}
 trap cleanup EXIT
 
 check "running as the remote user" bash -c '[ "$(id -un)" = vscode ]'
@@ -38,6 +42,11 @@ check "default bridge: another resolver (1.1.1.1) is redirected to dnsmasq" \
     nested_nxdomain bridge example.com 1.1.1.1
 check "default bridge: TCP 443 to github.com" nested_tcp bridge github.com 443
 check "default bridge: no DNS over TLS (1.1.1.1:853)" no_nested_tcp bridge 1.1.1.1 853
+# Ingress allow: a nested container reaches a server of this container on
+# its bridge address (with_dind_deny checks the same path is blocked).
+serve_hello 18090
+sleep 1
+check "ingress allow: nested container reaches a server of this container" nested_tcp bridge "$(bridge_gateway)" 18090
 # User-defined network: Docker's embedded DNS in the nested container
 # forwards to dnsmasq.
 check "user-defined network: github.com resolves" nested_resolves "$net" github.com
@@ -53,6 +62,10 @@ check "forward: within the default bridge" \
     rendered_order forward 'iifname "docker0" oifname "docker0" accept' "th dport { 53, 853 } drop"
 check "forward: within user-defined networks" \
     rendered_order forward 'iifname "br-*" oifname "br-*" accept' "th dport { 53, 853 } drop"
+check "forward: connections into the default bridge use the ingress rules" \
+    rendered_order forward 'oifname "docker0" jump ingress_rules' "th dport { 53, 853 } drop"
+check "forward: connections into user-defined networks use the ingress rules" \
+    rendered_order forward 'oifname "br-*" jump ingress_rules' "th dport { 53, 853 } drop"
 check "nested_dns: DNS from the bridges redirected to dnsmasq" redirects_two
 check "input: only DNS from the bridges" input_bridges_dns_only
 
