@@ -67,4 +67,15 @@ out="$(fw_sudo_edit_file "$f" "$me")"
 assert_eq "$before" "$(cat "$f")" "second run changes nothing"
 assert_eq "" "$out" "second run logs nothing"
 
+# --- fw_password_is_empty <passwd entry> <shadow entry> ---
+pwent='u:x:1001:1001::/home/u:/bin/bash'
+assert_ok "empty shadow password (passwd -d)" fw_password_is_empty "$pwent" 'u::20425:0:99999:7:::'
+assert_ok "empty passwd password, no shadow" fw_password_is_empty 'u::1001:1001::/home/u:/bin/bash' ''
+assert_fails "locked (useradd default)" fw_password_is_empty "$pwent" 'u:!:20425:0:99999:7:::'
+assert_fails "locked hash (passwd -l)" fw_password_is_empty "$pwent" 'u:!$6$s$h:20425:0:99999:7:::'
+assert_fails "no password (*)" fw_password_is_empty "$pwent" 'u:*:20425:0:99999:7:::'
+assert_fails "password set" fw_password_is_empty "$pwent" 'u:$y$j9T$s$h:20425:0:99999:7:::'
+assert_fails "x without a shadow entry" fw_password_is_empty "$pwent" ''
+assert_fails "no passwd entry" fw_password_is_empty '' 'u::20425:0:99999:7:::'
+
 assert_done

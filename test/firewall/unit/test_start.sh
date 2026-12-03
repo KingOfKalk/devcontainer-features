@@ -98,5 +98,13 @@ assert_contains "$out" "(!) firewall: not ready after 1s" "wait-ready: timeout m
 (sleep 1; printf '987654\n' >"$TMP/ready") &
 assert_ok "wait-ready: waits for a marker that appears later" wr 4
 wait
+# An invalid timeout falls back to 30 s instead of looping forever; 0 checks
+# once (firewall_up in checks.sh uses it).
+printf '987654\n' >"$TMP/ready"
+assert_ok "wait-ready: timeout 0 is valid" wr 0
+assert_eq "" "$(wr 0 2>&1)" "wait-ready: timeout 0 prints nothing"
+for t in abc -1 1.5 ' 5' 010 100000 99999999999999999999; do
+    assert_eq "(!) firewall: invalid FW_READY_TIMEOUT '$t', using 30" "$(wr "$t" 2>&1)" "wait-ready: invalid timeout [$t]"
+done
 
 assert_done

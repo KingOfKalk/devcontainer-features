@@ -644,6 +644,33 @@ fw_sudo_names() {
     for g in $(id -G "$user"); do printf '%%#%s\n' "$g"; done
 }
 
+# fw_sudo_flush: writes the record that fw_sudo_edit_file collected to its
+# temp file, commented out if it applies to the user, and logs it. Works on
+# the locals of fw_sudo_edit_file (bash's dynamic scoping): call it only from
+# there.
+fw_sudo_flush() {
+    [ "$open" = true ] || return 0
+    hit=false
+    if principals="$(fw_sudo_record_principals "$rec")"; then
+        mapfile -t plist <<<"$principals"
+        for p in "${plist[@]}"; do
+            for n in "${names[@]}"; do
+                [ "$p" = "$n" ] && hit=true
+            done
+        done
+    fi
+    if [ "$hit" = true ]; then
+        changed=true
+        fw_log "lockSudo: disabled in $file for ${plist[*]}: ${rec}"
+        while IFS= read -r line; do
+            printf '# firewall (lockSudo): %s\n' "$line" >>"$tmp"
+        done <<<"$lines"
+    else
+        printf '%s\n' "$lines" >>"$tmp"
+    fi
+    rec="" lines="" open=false
+}
+
 # fw_sudo_edit_file <file> <user>: comments out every record of the sudoers
 # file that removes the password for <user> (see fw_sudo_record_principals),
 # including continuation lines, and logs the affected principals. Best effort:
@@ -654,28 +681,6 @@ fw_sudo_edit_file() {
     local -a names=() plist=()
     mapfile -t names < <(fw_sudo_names "$user")
     tmp="$(mktemp)"
-    flush() {
-        [ "$open" = true ] || return 0
-        hit=false
-        if principals="$(fw_sudo_record_principals "$rec")"; then
-            mapfile -t plist <<<"$principals"
-            for p in "${plist[@]}"; do
-                for n in "${names[@]}"; do
-                    [ "$p" = "$n" ] && hit=true
-                done
-            done
-        fi
-        if [ "$hit" = true ]; then
-            changed=true
-            fw_log "lockSudo: disabled in $file for ${plist[*]}: ${rec}"
-            while IFS= read -r line; do
-                printf '# firewall (lockSudo): %s\n' "$line" >>"$tmp"
-            done <<<"$lines"
-        else
-            printf '%s\n' "$lines" >>"$tmp"
-        fi
-        rec="" lines="" open=false
-    }
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$open" = false ]; then lines="$line"; else lines+=$'\n'"$line"; fi
         open=true
@@ -686,9 +691,9 @@ fw_sudo_edit_file() {
                 ;;
         esac
         rec+="$line"
-        flush
+        fw_sudo_flush
     done <"$file"
-    flush
+    fw_sudo_flush
     if [ "$changed" = true ]; then
         cat "$tmp" >"$file"
     fi
@@ -707,9 +712,26 @@ fw_sudo_offenders() {
     fi
 }
 
+# fw_password_is_empty <passwd entry> <shadow entry>: true if the entries
+# (getent passwd/shadow lines, the shadow one may be empty) give the user an
+# empty password (passwd -d). pam_unix accepts it with "nullok" (the Debian
+# and Ubuntu default), so sudo accepts an empty password; sudo-rs refuses it
+# today. The shadow password counts only if the passwd one is "x".
+fw_password_is_empty() {
+    local pwent="${1:-}" shent="${2:-}" pw sh
+    [ -n "$pwent" ] || return 1
+    IFS=: read -r _ pw _ <<<"$pwent"
+    [ -z "$pw" ] && return 0
+    [ "$pw" = x ] || return 1
+    [ -n "$shent" ] || return 1
+    IFS=: read -r _ sh _ <<<"$shent"
+    [ -z "$sh" ]
+}
+
 # fw_lock_sudo <user>: removes the passwordless sudo of <user> and verifies it.
 # Edits /etc/sudoers.d/* (best effort), then checks the effective policy and
-# exits via fw_err if <user> can still sudo without a password. Idempotent;
+# exits via fw_err if <user> can still sudo without a password or has an
+# empty password (fails rather than change the user's password). Idempotent;
 # the container-start entrypoint calls it again. Without sudo installed or for
 # root there is nothing to lock (returns 0 with a note).
 fw_lock_sudo() {
@@ -743,5 +765,8 @@ fw_lock_sudo() {
             fw_err "lockSudo: the sudo policy of '$user' still has NOPASSWD or !authenticate; check: $(fw_sudo_offenders)"
             ;;
     esac
+    if fw_password_is_empty "$(getent passwd "$user")" "$(getent shadow "$user" 2>/dev/null)"; then
+        fw_err "lockSudo: '$user' has an empty password, which sudo can accept (PAM nullok); set or lock the password (for example passwd -l $user)"
+    fi
     fw_log "lockSudo: '$user' has no passwordless sudo"
 }

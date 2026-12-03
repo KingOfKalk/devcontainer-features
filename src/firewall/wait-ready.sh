@@ -15,6 +15,16 @@ stat="${FW_PID1_STAT:-/proc/1/stat}"
 timeout="${FW_READY_TIMEOUT:-30}"
 set -f
 
+# The timeout must be whole seconds, 0 (check once) to 99999 (so the test in
+# the loop cannot overflow); anything else would make the loop endless.
+case "$timeout" in
+    [0-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9] | [1-9][0-9][0-9][0-9][0-9]) ;;
+    *)
+        echo "(!) firewall: invalid FW_READY_TIMEOUT '$timeout', using 30" >&2
+        timeout=30
+        ;;
+esac
+
 # start_id: field 22 of the stat file, read after the last ")".
 start_id() {
     line="$(cat "$stat" 2>/dev/null)" || return 1
