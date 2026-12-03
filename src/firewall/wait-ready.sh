@@ -11,7 +11,8 @@
 # fw_start_id in lib.sh writes it): /run survives a restart, so a marker of
 # an earlier start must not count. The arguments override the paths for the
 # tests; the feature's postStartCommand passes none. They are arguments, not
-# environment variables, so the environment cannot redirect the check.
+# environment variables, so no FW_* variable can redirect the ready or stat
+# paths.
 ready="${1:-/run/firewall.ready}"
 stat="${2:-/proc/1/stat}"
 timeout="${FW_READY_TIMEOUT:-30}"
