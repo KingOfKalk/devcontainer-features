@@ -16,7 +16,7 @@ check "remote user cannot write the marker" bash -c '! touch /run/firewall.ready
 check "marker holds the start time of PID 1" \
     bash -c '[ "$(cat /run/firewall.ready)" = "$(cut -d")" -f2- /proc/1/stat | cut -d" " -f21)" ]'
 check "a marker of another start is not accepted" \
-    bash -c 'echo 1 >/tmp/stale; ! FW_READY=/tmp/stale FW_READY_TIMEOUT=1 /usr/local/share/firewall/wait-ready.sh'
+    bash -c 'echo 1 >/tmp/stale; ! FW_READY_TIMEOUT=1 /usr/local/share/firewall/wait-ready.sh /tmp/stale'
 check "wait-ready.sh returns at once when ready" timeout 5 /usr/local/share/firewall/wait-ready.sh
 
 reportResults

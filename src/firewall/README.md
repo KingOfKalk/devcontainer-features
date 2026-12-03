@@ -173,6 +173,7 @@ A starting point, not a complete list. Add what your tools need and trim what th
 
 - The firewall loads at every container start (the feature's entrypoint, as root). Rules come from the options at build time.
 - The devcontainer CLI does not wait for entrypoints. The feature's `postStartCommand` waits (up to 30 s) until the firewall is ready, so `postStartCommand`s of later features and of your `devcontainer.json` (for example starting an agent) run after it. Terminals opened in the first moments are not gated.
+  - To change the wait, set `FW_READY_TIMEOUT` (whole seconds, 0 to 99999, default 30; 0 checks once) in `containerEnv` or `remoteEnv`. Other values fall back to 30.
 - Only `postStartCommand` is gated. On the first create, `onCreateCommand`, `updateContentCommand` and `postCreateCommand` run before the gate (`wait-ready.sh`, the feature's `postStartCommand`) and are not gated. Entrypoints of features installed before `firewall` also run before the rules load. Start agents from `postStartCommand`.
 - Connections opened before the rules loaded are dropped.
 - The container fails closed. Errors go to the container log as `(!) firewall: ...`.
@@ -180,7 +181,7 @@ A starting point, not a complete list. Add what your tools need and trim what th
   - Other errors (dnsmasq or nftables error, `lockSudo` cannot be verified): the entrypoint loads a lock-down ruleset. Only loopback works and the container stays debuggable (`docker exec`). If even that fails, the container stops. After a lock-down, the feature's `postStartCommand` times out and fails.
 - If dnsmasq dies after the start, DNS stops (fails closed) and nothing restarts it. IPs learned so far stay allowed and the ready marker stays. Restart the container.
 - With `lockSudo`, passwordless sudo is removed at build time and again at every start, then checked. The start-time pass also removes grants added after the `firewall` install: by features installed after it, or by anything else that ran as root before the start. If sudo cannot be locked, the build fails, or at start the container fails closed.
-- With `lockSudo`, the remote user must not have an empty password (`passwd -d`), because sudo accepts it. The build then fails with a message; set or lock the password (`passwd -l <user>`) in the image.
+- With `lockSudo`, the remote user must not have an empty password (`passwd -d`) or the hash of an empty string, because sudo accepts both. The check is skipped when sudo is not installed or the remote user is root. If it finds one at build time, the build fails with a message; a password emptied after the build makes the container start fail closed instead (lock-down ruleset, no ready marker). Set or lock the password (`passwd -l <user>`) in the image. Only the empty password is checked, not weak ones. The hash check needs `perl`, which every supported Debian and Ubuntu image has (`perl-base`); without it, or if `perl` fails, that check is skipped with a note in the log.
 - At start, a warning is printed if the remote user is root or in the `docker` group: there is no hard boundary then.
 - The container must start as root (no non-root `containerUser`), because the entrypoint needs root.
 

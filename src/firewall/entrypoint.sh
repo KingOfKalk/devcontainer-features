@@ -82,7 +82,7 @@ user="${FW_REMOTE_USER:-root}"
 # Features installed after this one, or anything run as root before the
 # start, can add sudo grants again.
 if [ "${FW_LOCK_SUDO:-}" = true ]; then
-    ( fw_lock_sudo "$user" ) || fail_closed "lockSudo: cannot remove the passwordless sudo of '$user' (see above)"
+    ( fw_lock_sudo "$user" ) || fail_closed "lockSudo: cannot verify that '$user' has no passwordless sudo (a NOPASSWD rule, an empty password, or a failed check; see the line above)"
 fi
 if [ "$user" = root ]; then
     printf '(!) firewall: warning: the remote user is root and can change or switch off the firewall\n' >&2

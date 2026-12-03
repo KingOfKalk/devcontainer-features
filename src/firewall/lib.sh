@@ -714,26 +714,52 @@ fw_sudo_offenders() {
 
 # fw_password_is_empty <passwd entry> <shadow entry>: true if the entries
 # (getent passwd/shadow lines, the shadow one may be empty) give the user an
-# empty password (passwd -d). pam_unix accepts it with "nullok" (the Debian
-# and Ubuntu default), so sudo accepts an empty password; sudo-rs refuses it
-# today. The shadow password counts only if the passwd one is "x".
+# empty password: an empty field (passwd -d) or the hash of an empty string.
+# pam_unix accepts an empty field with "nullok" (the Debian and Ubuntu
+# default) and the hash like any password, so sudo accepts both; sudo-rs
+# refuses the empty field today. The shadow password counts only if the
+# passwd one is "x". Locked hashes ("!...") and "*" values (no password, also
+# what crypt returns on failure) never count. The hash check needs perl
+# (perl-base, Essential on Debian and Ubuntu); without it, or if perl fails,
+# it is skipped with a note. The hash goes to perl through the environment,
+# not argv, so it does not show in ps.
 fw_password_is_empty() {
-    local pwent="${1:-}" shent="${2:-}" pw sh
+    local pwent="${1:-}" shent="${2:-}" name pw sh hash rc=0
     [ -n "$pwent" ] || return 1
-    IFS=: read -r _ pw _ <<<"$pwent"
+    IFS=: read -r name pw _ <<<"$pwent"
     [ -z "$pw" ] && return 0
-    [ "$pw" = x ] || return 1
-    [ -n "$shent" ] || return 1
-    IFS=: read -r _ sh _ <<<"$shent"
-    [ -z "$sh" ]
+    if [ "$pw" = x ]; then
+        [ -n "$shent" ] || return 1
+        IFS=: read -r _ sh _ <<<"$shent"
+        [ -z "$sh" ] && return 0
+        hash="$sh"
+    else
+        hash="$pw"
+    fi
+    case "$hash" in '!'* | '*'*) return 1 ;; esac
+    if ! command -v perl >/dev/null 2>&1; then
+        fw_log "lockSudo: perl not found, cannot check whether the password of '$name' is the hash of an empty string"
+        return 1
+    fi
+    # PERL5OPT and PERL5LIB from the container env must not change the check.
+    # shellcheck disable=SC2016 # perl code, not shell
+    env -u PERL5OPT -u PERL5LIB FW_PWHASH="$hash" \
+        perl -e 'my $h = $ENV{FW_PWHASH}; exit(crypt("", $h) eq $h ? 0 : 1)' || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        1) return 1 ;;
+    esac
+    fw_log "lockSudo: perl failed (rc $rc), cannot check whether '$name' has the hash of an empty password"
+    return 1
 }
 
 # fw_lock_sudo <user>: removes the passwordless sudo of <user> and verifies it.
 # Edits /etc/sudoers.d/* (best effort), then checks the effective policy and
 # exits via fw_err if <user> can still sudo without a password or has an
-# empty password (fails rather than change the user's password). Idempotent;
-# the container-start entrypoint calls it again. Without sudo installed or for
-# root there is nothing to lock (returns 0 with a note).
+# empty password or the hash of one (fails rather than change the user's
+# password). Idempotent; the container-start entrypoint calls it again.
+# Without sudo installed or for root there is nothing to lock (returns 0 with
+# a note).
 fw_lock_sudo() {
     local user="${1:-}" file listing
     [ -n "$user" ] || fw_err "fw_lock_sudo: no user given"
@@ -766,7 +792,7 @@ fw_lock_sudo() {
             ;;
     esac
     if fw_password_is_empty "$(getent passwd "$user")" "$(getent shadow "$user" 2>/dev/null)"; then
-        fw_err "lockSudo: '$user' has an empty password, which sudo can accept (PAM nullok); set or lock the password (for example passwd -l $user)"
+        fw_err "lockSudo: '$user' has an empty password (or the hash of one), which sudo can accept; set or lock the password (for example passwd -l $user)"
     fi
     fw_log "lockSudo: '$user' has no passwordless sudo"
 }
