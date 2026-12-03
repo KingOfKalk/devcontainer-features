@@ -10,11 +10,12 @@ fw_err() {
     exit 1
 }
 
-# fw_split <list>: prints the entries of a comma-separated list, one per line,
-# trimmed; empty entries are skipped.
+# fw_split <list>: prints the entries of a list separated by commas or newlines,
+# one per line, trimmed; empty entries are skipped.
 fw_split() {
     local list="${1:-}" entry
     local -a entries
+    list="${list//$'\n'/,}"
     IFS=',' read -r -a entries <<<"$list"
     for entry in "${entries[@]+"${entries[@]}"}"; do
         entry="${entry#"${entry%%[![:space:]]*}"}"
@@ -35,11 +36,11 @@ fw_prefix() {
     esac
 }
 
-# fw_is_number <string> <max>: true if <string> is a decimal number (no
-# leading "+"/"-", at most 3 digits) in 0..<max>.
+# fw_is_number <string> <max>: true if <string> is a decimal number without
+# sign or leading zeros (at most 3 digits) in 0..<max>.
 fw_is_number() {
     case "$1" in
-        '' | *[!0-9]*) return 1 ;;
+        '' | *[!0-9]* | 0?*) return 1 ;;
     esac
     [ "${#1}" -le 3 ] && [ "$((10#$1))" -le "$2" ]
 }
@@ -113,6 +114,8 @@ fw_valid_domain() {
 # are IPv6.
 fw_kind() {
     local entry="${1:-}" addr prefix
+    # Whitespace (including newlines) never belongs in an entry.
+    case "$entry" in *[[:space:]]*) return 1 ;; esac
     case "$entry" in
         */*)
             addr="${entry%%/*}"
@@ -157,6 +160,10 @@ fw_validate() {
             *) fw_err "$var must be 'allow' or 'deny', got '${!var:-}'" ;;
         esac
     done
+    case "${FW_LOCK_SUDO:-}" in
+        true | false) ;;
+        *) fw_err "FW_LOCK_SUDO must be 'true' or 'false', got '${FW_LOCK_SUDO:-}'" ;;
+    esac
     for name in EGRESS_ALLOW EGRESS_DENY INGRESS_ALLOW INGRESS_DENY; do
         var="FW_$name"
         while IFS= read -r entry; do
