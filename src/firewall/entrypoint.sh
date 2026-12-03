@@ -24,10 +24,33 @@ ARGS=("$@")
 # done.
 rm -f "$READY" 2>/dev/null
 
+# stop_dnsmasq: stops the dnsmasq of the pid file (only if that PID really is
+# dnsmasq) and removes the pid file.
+stop_dnsmasq() {
+    local old
+    [ -r "$PIDFILE" ] || return 0
+    old="$(cat "$PIDFILE" 2>/dev/null)"
+    case "$old" in
+        '' | *[!0-9]*) ;;
+        *)
+            if [ "$(cat "/proc/$old/comm" 2>/dev/null)" = dnsmasq ]; then
+                kill "$old" 2>/dev/null
+                for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    [ -d "/proc/$old" ] || break
+                    sleep 0.2
+                done
+            fi
+            ;;
+    esac
+    rm -f "$PIDFILE"
+}
+
 # fail_closed <reason>: never returns.
 fail_closed() {
     printf '(!) firewall: %s\n' "$*" >&2
     rm -f "$READY" 2>/dev/null
+    # A running dnsmasq (this or an earlier run) would keep forwarding queries.
+    stop_dnsmasq
     if declare -F fw_render_lockdown >/dev/null && command -v nft >/dev/null 2>&1 &&
         fw_render_lockdown | nft -f -; then
         printf '(!) firewall: lock-down ruleset loaded, only loopback traffic passes; the container is not ready\n' >&2
@@ -91,25 +114,9 @@ if ! printf '%s\n' "$conf" >"$SHARE_DIR/dnsmasq.conf" || ! chmod 0644 "$SHARE_DI
     fail_closed "cannot write $SHARE_DIR/dnsmasq.conf"
 fi
 
-# Stop a dnsmasq of an earlier run (only if the PID really is dnsmasq): it
-# fills the sets only from upstream replies, so after loading the ruleset
-# (empty sets) it must start fresh, not answer from its cache.
-if [ -r "$PIDFILE" ]; then
-    old="$(cat "$PIDFILE" 2>/dev/null)"
-    case "$old" in
-        '' | *[!0-9]*) ;;
-        *)
-            if [ "$(cat "/proc/$old/comm" 2>/dev/null)" = dnsmasq ]; then
-                kill "$old" 2>/dev/null
-                for _ in 1 2 3 4 5 6 7 8 9 10; do
-                    [ -d "/proc/$old" ] || break
-                    sleep 0.2
-                done
-            fi
-            ;;
-    esac
-    rm -f "$PIDFILE"
-fi
+# dnsmasq fills the sets only from upstream replies, so after loading the
+# ruleset (empty sets) it must start fresh, not answer from its cache.
+stop_dnsmasq
 
 err="$(nft -f "$SHARE_DIR/firewall.nft" 2>&1)" || fail_closed "cannot load the nftables ruleset: $err"
 
@@ -128,7 +135,10 @@ printf '%s\n' "$resolv" >"$RESOLV" || fail_closed "cannot write $RESOLV"
 # "established": drop them.
 err="$(conntrack -F 2>&1)" || fail_closed "cannot flush conntrack: $err"
 
-if ! : >"$READY" || ! chmod 0644 "$READY"; then
+# The marker holds the start time of PID 1, so wait-ready.sh never accepts a
+# marker of an earlier start (/run may survive a restart).
+start_id="$(fw_start_id /proc/1/stat)" || fail_closed "cannot read the start time of PID 1"
+if ! printf '%s\n' "$start_id" >"$READY" || ! chmod 0644 "$READY"; then
     fail_closed "cannot write the ready marker $READY"
 fi
 fw_log "ready (egress ${FW_EGRESS_POLICY}, ingress ${FW_INGRESS_POLICY}, upstream ${upstreams[*]})"

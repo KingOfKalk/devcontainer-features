@@ -391,11 +391,14 @@ fw_render_dnsmasq() {
 # fw_render_lockdown: prints the lock-down ruleset the entrypoint loads when
 # the firewall cannot start (fail closed): the same table inet firewall, with
 # every packet dropped except loopback, so the container stays debuggable
-# (docker exec) but has no network. Needs no options; never fails.
+# (docker exec) but has no network. Docker's embedded DNS 127.0.0.11 is on
+# loopback but forwards out, so it is dropped for every uid. Needs no
+# options; never fails.
 fw_render_lockdown() {
     printf '%s\n' \
         '# Lock-down ruleset of the firewall devcontainer feature, loaded because' \
-        '# the firewall could not start: only loopback traffic passes. The first' \
+        '# the firewall could not start: only loopback traffic passes, except to' \
+        "# Docker's embedded DNS 127.0.0.11 (it forwards queries out). The first" \
         '# two commands replace any loaded table atomically.' \
         'table inet firewall' \
         'delete table inet firewall' \
@@ -404,10 +407,30 @@ fw_render_lockdown() {
     fw_block 'chain input {'
     fw_rules 'type filter hook input priority 0; policy drop;' 'iif "lo" accept'
     fw_block '}' '' 'chain output {'
-    fw_rules 'type filter hook output priority -110; policy drop;' 'oif "lo" accept'
+    fw_rules 'type filter hook output priority -110; policy drop;' \
+        'ip daddr 127.0.0.11 drop' \
+        'oif "lo" accept'
     fw_block '}' '' 'chain forward {'
     fw_rules 'type filter hook forward priority 0; policy drop;'
     printf '%s\n' $'\t}' '}'
+}
+
+# fw_start_id <stat-file>: the start time of a process (field 22 of
+# /proc/<pid>/stat, clock ticks since boot), read after the last ")" because
+# the command name may contain spaces and parentheses. The entrypoint writes
+# the one of PID 1 into the ready marker, so a marker left over from an
+# earlier start of the container never passes wait-ready.sh (which parses it
+# the same way). Returns 1 if the file is missing or too short.
+fw_start_id() {
+    local line
+    local -a fields
+    line="$(cat "$1" 2>/dev/null)" || return 1
+    case "$line" in *')'*) ;; *) return 1 ;; esac
+    read -r -a fields <<<"${line##*)}"
+    # fields[0] is field 3 (state), so field 22 is fields[19].
+    [ "${#fields[@]}" -ge 20 ] || return 1
+    case "${fields[19]}" in '' | *[!0-9]*) return 1 ;; esac
+    printf '%s\n' "${fields[19]}"
 }
 
 # fw_resolv_nameservers <file>: the nameserver values of a resolv.conf, one

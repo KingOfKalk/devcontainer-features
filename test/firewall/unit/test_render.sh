@@ -360,6 +360,11 @@ assert_contains "$output" "type filter hook output priority -110; policy drop;" 
 assert_contains "$forward" "type filter hook forward priority 0; policy drop;" "lock-down: forward drops"
 assert_contains "$input" 'iif "lo" accept' "lock-down: loopback in"
 assert_contains "$output" 'oif "lo" accept' "lock-down: loopback out"
+assert_contains "$output" "ip daddr 127.0.0.11 drop" \
+    "lock-down: Docker's embedded DNS unreachable for every uid (no DNS channel out)"
+assert_before "$output" "ip daddr 127.0.0.11 drop" 'oif "lo" accept' \
+    "lock-down: 127.0.0.11 dropped before loopback is accepted"
+assert_not_contains "$output" "skuid" "lock-down: no uid exemption"
 assert_eq 2 "$(count_lines "$out" "accept")" "lock-down: loopback is the only accept"
 assert_not_contains "$forward" "accept" "lock-down: nothing is forwarded"
 assert_not_contains "$out" "established" "lock-down: open connections are cut too"

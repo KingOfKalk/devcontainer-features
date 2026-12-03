@@ -64,4 +64,39 @@ assert_contains "$(fw_render_resolv "$conf")" $'\ndomain corp.internal' "domain 
 out="$(fw_render_resolv "$TMP/missing" 2>/dev/null)"
 assert_eq 'nameserver 127.0.0.1' "$(printf '%s\n' "$out" | grep -v '^#')" "missing file: just dnsmasq"
 
+# --- fw_start_id: start time of a process (field 22 of /proc/<pid>/stat) ---
+stat="$TMP/stat"
+rest='S 0 1 1 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1234 56 18446744073709551615'
+printf '1 (sh) %s\n' "$rest" >"$stat"
+assert_eq 987654 "$(fw_start_id "$stat")" "start time is field 22"
+printf '1 (a) b (c) %s\n' "$rest" >"$stat"
+assert_eq 987654 "$(fw_start_id "$stat")" "comm with spaces and parentheses: fields after the last )"
+printf '1 (sh) S 0 1\n' >"$stat"
+assert_fails "truncated stat line" fw_start_id "$stat"
+assert_fails "missing stat file" fw_start_id "$TMP/missing"
+assert_ok "start time of this shell" fw_start_id /proc/$$/stat
+case "$(fw_start_id /proc/$$/stat)" in
+    '' | *[!0-9]*) fail "start time of this shell is a number" ;;
+esac
+
+# --- wait-ready.sh: accepts only a marker of the current PID-1 start ---
+# FW_READY, FW_PID1_STAT and FW_READY_TIMEOUT point it at test files.
+wr() { FW_READY="$TMP/ready" FW_PID1_STAT="$stat" FW_READY_TIMEOUT="${1:-1}" sh ../../../src/firewall/wait-ready.sh; }
+printf '1 (sh) %s\n' "$rest" >"$stat"
+rm -f "$TMP/ready"
+assert_fails "wait-ready: no marker" wr
+printf '987654\n' >"$TMP/ready"
+assert_ok "wait-ready: marker of this start" wr
+printf '123\n' >"$TMP/ready"
+assert_fails "wait-ready: stale marker of an earlier start" wr
+: >"$TMP/ready"
+assert_fails "wait-ready: empty marker" wr
+fw_start_id "$stat" >"$TMP/ready"
+assert_ok "wait-ready accepts what fw_start_id writes" wr
+out="$( (printf '1\n' >"$TMP/ready"; wr) 2>&1 || true)"
+assert_contains "$out" "(!) firewall: not ready after 1s" "wait-ready: timeout message"
+(sleep 1; printf '987654\n' >"$TMP/ready") &
+assert_ok "wait-ready: waits for a marker that appears later" wr 4
+wait
+
 assert_done
