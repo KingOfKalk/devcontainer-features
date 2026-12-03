@@ -4,5 +4,5 @@
   "src/home-persistence": "1.0.0",
   "src/openshell": "1.0.3",
   "src/gitlab-cli": "1.0.1",
-  "src/firewall": "0.0.0"
+  "src/firewall": "1.0.0"
 }
