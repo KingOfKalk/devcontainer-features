@@ -6,6 +6,8 @@
 #   upstream) in policy deny, the start gate, a restart and a second run of
 #   the entrypoint in place (resolv.conf already points to dnsmasq), a
 #   switch to the default bridge and back (the upstreams are re-read)
+# - dnsmasq killed as root: DNS fails closed (nothing reaches 127.0.0.11), a
+#   second run of the entrypoint recovers
 # - only dnsmasq reaches 127.0.0.11 (root is redirected to dnsmasq); a ready
 #   marker of an earlier start is not accepted
 # - fail closed: (a) without NET_ADMIN the container stops within 15 s;
@@ -203,6 +205,31 @@ expect "network switch: default bridge -> user network, start" \
     bash -c "docker network disconnect bridge $c && docker network connect $net $c && docker start $c >/dev/null"
 inside "$c" "back on the user network: ready" '/usr/local/share/firewall/wait-ready.sh'
 healthy "back on the user network"
+
+# dnsmasq dies (killed as root: the remote user cannot signal it): DNS fails
+# closed and nothing reaches 127.0.0.11. A second run of the entrypoint
+# recovers.
+inside "$c" "dnsmasq died: kill dnsmasq" '
+    pid="$(cat /run/firewall-dnsmasq.pid)"
+    [ "$(cat "/proc/$pid/comm")" = dnsmasq ] && kill -9 "$pid" || exit 1
+    # Gone, or a zombie that PID 1 has not reaped yet.
+    for _ in $(seq 50); do
+        state="$(sed -n "s/^State:[[:space:]]*\(.\).*/\1/p" "/proc/$pid/status" 2>/dev/null)"
+        { [ -z "$state" ] || [ "$state" = Z ]; } && exit 0
+        sleep 0.1
+    done
+    exit 1'
+inside "$c" "dnsmasq died: lookups fail" '! getent hosts registry.npmjs.org'
+inside_as 65534 "$c" "dnsmasq died: non-root: no DNS to 127.0.0.1" '! udp_dns 127.0.0.1'
+inside_as 65534 "$c" "dnsmasq died: non-root: no UDP DNS to 127.0.0.11" '! udp_dns 127.0.0.11'
+inside_as 65534 "$c" "dnsmasq died: non-root: no TCP to 127.0.0.11:53" '! tcp 127.0.0.11 53'
+inside_as 65534 "$c" "dnsmasq died: non-root: no TCP to 1.1.1.1:443" '! tcp 1.1.1.1 443'
+# Root's query to 127.0.0.11 is redirected to the dead dnsmasq: no answer.
+inside "$c" "dnsmasq died: root: no UDP DNS to 127.0.0.11" '! udp_dns 127.0.0.11'
+inside "$c" "dnsmasq died: ruleset and ready marker stay" \
+    'FW_READY_TIMEOUT=0 /usr/local/share/firewall/wait-ready.sh && nft list chain inet firewall egress_rules >/dev/null'
+inside "$c" "dnsmasq died: entrypoint runs again" '/usr/local/share/firewall/entrypoint.sh >/tmp/recover.log 2>&1; cat /tmp/recover.log; grep -q "^firewall: ready" /tmp/recover.log'
+healthy "after dnsmasq died"
 
 # The PID-1 command of the CLI, to start the image with other options.
 built="$(docker inspect -f '{{.Config.Image}}' "$c")"
