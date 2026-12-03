@@ -37,6 +37,16 @@ dnsmasq_running() {
         [ "$(stat -c %U "/proc/$pid")" = dnsmasq ]
 }
 
+# dnsmasq_unkillable: the current user cannot signal dnsmasq. The pid file is
+# readable and the process is alive, so the failing kill is the permission
+# check, not a stale pid.
+dnsmasq_unkillable() {
+    local pid
+    pid="$(cat /run/firewall-dnsmasq.pid)" &&
+        [ -d "/proc/$pid" ] &&
+        ! kill -0 "$pid" 2>/dev/null
+}
+
 # chain_has <chain> <text>: the live chain contains <text> (root only).
 chain_has() { nft list chain inet firewall "$1" | grep -qF -- "$2"; }
 
