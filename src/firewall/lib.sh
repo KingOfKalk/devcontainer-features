@@ -387,3 +387,157 @@ fw_render_dnsmasq() {
         done
     fi
 }
+
+# fw_log <message>: progress or note on stdout, prefixed like fw_err.
+fw_log() {
+    printf 'firewall: %s\n' "$*"
+}
+
+# fw_sudo_record_principals <record>: for a sudoers record (a logical line,
+# continuations already joined) that weakens authentication, prints the
+# principals it applies to, one per line: the user list of a rule with the
+# NOPASSWD tag ("root, vscode ALL=(ALL) NOPASSWD: ALL"), the scope of
+# "Defaults:<users> ... !authenticate", or ALL for an unscoped
+# "Defaults ... !authenticate". Returns 1 for every other record (comments,
+# blank lines, other rules).
+fw_sudo_record_principals() {
+    local rec="${1:-}" pre list p
+    rec="${rec#"${rec%%[![:space:]]*}"}"
+    case "$rec" in '#'[0-9]*) ;; '#'* | '') return 1 ;; esac
+    case "$rec" in
+        Defaults:*)
+            case "$rec" in *'!authenticate'*) ;; *) return 1 ;; esac
+            list="${rec#Defaults:}"
+            list="$(printf '%s' "$list" | sed -E 's/[[:space:]]*,[[:space:]]*/,/g')"
+            list="${list%%[[:space:]]*}"
+            ;;
+        Defaults | Defaults[[:space:]@!\>]*)
+            case "$rec" in *'!authenticate'*) ;; *) return 1 ;; esac
+            echo ALL
+            return 0
+            ;;
+        *)
+            case "$rec" in *NOPASSWD*=* | *=*NOPASSWD*) ;; *) return 1 ;; esac
+            pre="${rec%%=*}"
+            pre="$(printf '%s' "$pre" | sed -E 's/[[:space:]]*,[[:space:]]*/,/g')"
+            list="${pre%%[[:space:]]*}"
+            ;;
+    esac
+    local -a parts
+    IFS=',' read -r -a parts <<<"$list"
+    for p in "${parts[@]+"${parts[@]}"}"; do
+        [ -n "$p" ] && printf '%s\n' "$p"
+    done
+    return 0
+}
+
+# fw_sudo_names <user>: the sudoers names that apply to <user>, one per line:
+# the user, #uid, ALL, and %group / %#gid for each group.
+fw_sudo_names() {
+    local user="$1" g
+    printf '%s\n' "$user" "#$(id -u "$user")" ALL
+    for g in $(id -Gn "$user"); do printf '%%%s\n' "$g"; done
+    for g in $(id -G "$user"); do printf '%%#%s\n' "$g"; done
+}
+
+# fw_sudo_edit_file <file> <user>: comments out every record of the sudoers
+# file that removes the password for <user> (see fw_sudo_record_principals),
+# including continuation lines, and logs the affected principals. Best effort:
+# aliases, netgroups and other includes are not understood; fw_lock_sudo
+# verifies the result.
+fw_sudo_edit_file() {
+    local file="$1" user="$2" line rec="" lines="" open=false principals p hit n tmp changed=false
+    local -a names=() plist=()
+    mapfile -t names < <(fw_sudo_names "$user")
+    tmp="$(mktemp)"
+    flush() {
+        [ "$open" = true ] || return 0
+        hit=false
+        if principals="$(fw_sudo_record_principals "$rec")"; then
+            mapfile -t plist <<<"$principals"
+            for p in "${plist[@]}"; do
+                for n in "${names[@]}"; do
+                    [ "$p" = "$n" ] && hit=true
+                done
+            done
+        fi
+        if [ "$hit" = true ]; then
+            changed=true
+            fw_log "lockSudo: disabled in $file for ${plist[*]}: ${rec}"
+            while IFS= read -r line; do
+                printf '# firewall (lockSudo): %s\n' "$line" >>"$tmp"
+            done <<<"$lines"
+        else
+            printf '%s\n' "$lines" >>"$tmp"
+        fi
+        rec="" lines="" open=false
+    }
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$open" = false ]; then lines="$line"; else lines+=$'\n'"$line"; fi
+        open=true
+        case "$line" in
+            *'\')
+                rec+="${line%\\} "
+                continue
+                ;;
+        esac
+        rec+="$line"
+        flush
+    done <"$file"
+    flush
+    if [ "$changed" = true ]; then
+        cat "$tmp" >"$file"
+    fi
+    rm -f "$tmp"
+}
+
+# fw_sudo_offenders: lists the sudoers files that still contain an active
+# NOPASSWD or !authenticate, for error messages.
+fw_sudo_offenders() {
+    local out
+    out="$(grep -lE '^[^#]*(NOPASSWD|!authenticate)' /etc/sudoers /etc/sudoers.d/* 2>/dev/null || true)"
+    if [ -n "$out" ]; then
+        printf '%s' "$out" | tr '\n' ' '
+    else
+        printf '(no file found by grep: an alias, netgroup or other include?)'
+    fi
+}
+
+# fw_lock_sudo <user>: removes the passwordless sudo of <user> and verifies it.
+# Edits /etc/sudoers.d/* (best effort), then checks the effective policy and
+# exits via fw_err if <user> can still sudo without a password. Idempotent;
+# the container-start entrypoint calls it again. Without sudo installed or for
+# root there is nothing to lock (returns 0 with a note).
+fw_lock_sudo() {
+    local user="${1:-}" file listing
+    [ -n "$user" ] || fw_err "fw_lock_sudo: no user given"
+    if [ "$user" = root ]; then
+        fw_log "lockSudo: the remote user is root, nothing to lock (root can always change the firewall)"
+        return 0
+    fi
+    id "$user" >/dev/null 2>&1 || fw_err "lockSudo is on but the remote user '$user' does not exist"
+    if ! command -v sudo >/dev/null 2>&1; then
+        fw_log "lockSudo: sudo is not installed, nothing to lock"
+        return 0
+    fi
+    command -v runuser >/dev/null 2>&1 || fw_err "lockSudo: runuser (util-linux) not found, cannot verify"
+    for file in /etc/sudoers.d/*; do
+        # sudo skips names containing "." or ending in "~", so do we.
+        case "${file##*/}" in *.* | *~) continue ;; esac
+        [ -f "$file" ] || continue
+        fw_sudo_edit_file "$file" "$user"
+    done
+    if command -v visudo >/dev/null 2>&1; then
+        visudo -c >/dev/null || fw_err "visudo -c failed after removing passwordless sudo"
+    fi
+    if runuser -u "$user" -- sudo -n true </dev/null >/dev/null 2>&1; then
+        fw_err "lockSudo: '$user' can still run sudo without a password; check: $(fw_sudo_offenders)"
+    fi
+    listing="$(sudo -n -l -U "$user" 2>&1 </dev/null || true)"
+    case "$listing" in
+        *NOPASSWD* | *'!authenticate'*)
+            fw_err "lockSudo: the sudo policy of '$user' still has NOPASSWD or !authenticate; check: $(fw_sudo_offenders)"
+            ;;
+    esac
+    fw_log "lockSudo: '$user' has no passwordless sudo"
+}

@@ -11,60 +11,7 @@ FEATURE_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 SHARE_DIR=/usr/local/share/firewall
 
-fw_log() { printf 'firewall: %s\n' "$*"; }
-
 shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-
-# lock_sudo <user>: comments out every sudoers.d line that grants <user>, a
-# group of <user>, or ALL the NOPASSWD tag, then validates with visudo.
-lock_sudo() {
-    local user="$1" file line first principal principals changed new
-    local -a names=("$user" ALL)
-    local group
-    for group in $(id -Gn "$user"); do
-        names+=("%$group")
-    done
-    shopt -s nullglob
-    for file in /etc/sudoers.d/*; do
-        # sudo skips names containing "." or ending in "~", so do we.
-        case "${file##*/}" in *.* | *~) continue ;; esac
-        [ -f "$file" ] || continue
-        new="$(mktemp)"
-        changed=false
-        while IFS= read -r line || [ -n "$line" ]; do
-            first="${line#"${line%%[![:space:]]*}"}"
-            case "$first" in
-                '#'* | '') ;;
-                *NOPASSWD*)
-                    first="${first%%[[:space:]]*}"
-                    IFS=',' read -r -a principals <<<"$first"
-                    for principal in "${principals[@]}"; do
-                        case " ${names[*]} " in
-                            *" $principal "*)
-                                line="# firewall (lockSudo): $line"
-                                changed=true
-                                break
-                                ;;
-                        esac
-                    done
-                    ;;
-            esac
-            printf '%s\n' "$line" >>"$new"
-        done <"$file"
-        if [ "$changed" = true ]; then
-            cat "$new" >"$file"
-            fw_log "lockSudo: removed NOPASSWD entries for $user from $file"
-        fi
-        rm -f "$new"
-    done
-    shopt -u nullglob
-    if command -v visudo >/dev/null 2>&1; then
-        visudo -c >/dev/null || fw_err "visudo -c failed after removing passwordless sudo"
-    fi
-    if grep -qs 'NOPASSWD' /etc/sudoers; then
-        fw_log "note: /etc/sudoers itself contains NOPASSWD; check that it does not apply to $user"
-    fi
-}
 
 if [ "$(id -u)" != "0" ]; then
     fw_err "install.sh must run as root"
@@ -143,13 +90,7 @@ fw_render_nft >"$nft_tmp"
 install -m 0644 -o root -g root "$nft_tmp" "$SHARE_DIR/firewall.nft"
 
 if [ "$FW_LOCK_SUDO" = true ]; then
-    if [ "$FW_REMOTE_USER" = root ]; then
-        fw_log "lockSudo: the remote user is root, nothing to lock (root can always change the firewall)"
-    elif ! id "$FW_REMOTE_USER" >/dev/null 2>&1; then
-        fw_log "lockSudo: remote user '$FW_REMOTE_USER' does not exist, skipping"
-    else
-        lock_sudo "$FW_REMOTE_USER"
-    fi
+    fw_lock_sudo "$FW_REMOTE_USER"
 fi
 
 fw_log "installed (dnsmasq uid $FW_DNSMASQ_UID)"
