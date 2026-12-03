@@ -22,6 +22,10 @@ set -uo pipefail
 
 image="${1:-debian:trixie}"
 feature="$(cd "$(dirname "$0")/../../../src/firewall" && pwd)"
+# pull_busybox (retries, Docker Hub can be flaky), on the host and, via
+# $helpers, in the containers.
+# shellcheck source=test/firewall/checks.sh
+. "$(dirname "$0")/../checks.sh"
 work="$(mktemp -d)"
 log="$work.log"
 net="firewall-host-test-$$"
@@ -95,6 +99,7 @@ udp_rcode() {
     '"'"' _ "$1" 2>/dev/null
 }
 '
+helpers+="$(declare -f pull_busybox)"
 
 # inside_as <user> <container> <label> <script>: runs a bash script with the
 # helpers in the container as <user>.
@@ -255,7 +260,7 @@ jq -n --arg net "$dnet" --arg sub "$sub" '
     }' >"$dwork/.devcontainer/devcontainer.json"
 d=""
 if docker network create --subnet "$sub.0/24" "$dnet" >/dev/null &&
-    docker pull -q busybox >/dev/null &&
+    pull_busybox &&
     devcontainer up --workspace-folder "$dwork" >"$log" 2>&1; then
     d="$(docker ps -q --filter "label=devcontainer.local_folder=$dwork")"
     dvols="$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$d")"
@@ -286,7 +291,7 @@ phase() {
 if [ -n "$d" ]; then
     inside "$d" "dind: nested httpd published on 18080" '
         for _ in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
-        docker pull -q busybox >/dev/null &&
+        pull_busybox &&
             docker run -d --name web -p 18080:8080 busybox httpd -f -p 8080 -h /etc >/dev/null &&
             sleep 1 && curl -sf -o /dev/null --max-time 5 http://127.0.0.1:18080/hostname'
     phase "egress allow"

@@ -132,15 +132,20 @@ nested_tcp() {
 # no_nested_tcp <network> <host> <port>: no TCP connection within 5 s.
 no_nested_tcp() { ! nested_tcp "$@"; }
 
-# serve_hello <port>: a background TCP server on 0.0.0.0:<port> that answers
-# "hello"; its PID goes to SERVE_PID.
+# serve_hello <port> [address]: a background TCP server on <address>:<port>
+# (default 0.0.0.0; IPv6 if the address has a ":") that answers "hello"; its
+# PID goes to SERVE_PID.
 serve_hello() {
     perl -MSocket=:all -e '
-        socket(my $s, AF_INET, SOCK_STREAM, 0) or die "socket: $!";
+        my ($port, $addr) = @ARGV;
+        my $v6 = $addr =~ /:/;
+        socket(my $s, $v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0) or die "socket: $!";
         setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
-        bind($s, pack_sockaddr_in($ARGV[0], INADDR_ANY)) or die "bind: $!";
+        my $sa = $v6 ? pack_sockaddr_in6($port, inet_pton(AF_INET6, $addr))
+                     : pack_sockaddr_in($port, inet_aton($addr));
+        bind($s, $sa) or die "bind: $!";
         listen($s, 5) or die "listen: $!";
-        while (accept(my $c, $s)) { print $c "hello\n"; close $c }' "$1" &
+        while (accept(my $c, $s)) { print $c "hello\n"; close $c }' "$1" "${2:-0.0.0.0}" &
     # shellcheck disable=SC2034 # read by the scenario scripts
     SERVE_PID=$!
 }
