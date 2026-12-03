@@ -34,8 +34,8 @@
     "image": "ubuntu:24.04",
     "features": {
       "firewall": {
-        "egressDeny": "example.com, iana.org, 1.0.0.0/24",
-        "egressAllow": "www.example.com, iana.org, 1.0.0.1"
+        "egressDeny": "example.com, iana.org, 1.0.0.0/24, 1.1.1.1",
+        "egressAllow": "www.example.com, iana.org, 1.0.0.1, 1.1.1.1"
       }
     }
   },

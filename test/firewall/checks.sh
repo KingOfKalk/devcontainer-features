@@ -20,10 +20,12 @@ nxdomain() {
     [ "$rc" -eq 2 ]
 }
 
-# firewall_up: the entrypoint finished and DNS goes to dnsmasq only.
+# firewall_up: the entrypoint finished in this start (marker of the current
+# PID 1) and DNS goes to dnsmasq only.
 firewall_up() {
     [ -e /run/firewall.ready ] &&
         [ "$(stat -c %U /run/firewall.ready)" = root ] &&
+        FW_READY_TIMEOUT=0 /usr/local/share/firewall/wait-ready.sh &&
         [ "$(grep '^nameserver' /etc/resolv.conf)" = 'nameserver 127.0.0.1' ]
 }
 
@@ -47,3 +49,16 @@ chain_order() {
     b="$(printf '%s\n' "$out" | grep -nF -m1 -- "$3" | cut -d: -f1)"
     [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
 }
+
+# udp_dns <server>: sends a DNS query (example.org, A) over UDP port 53 and
+# succeeds if any reply arrives within 3 s. Dropped packets get no reply.
+udp_dns() {
+    timeout 5 bash -c '
+        exec 3<>"/dev/udp/$1/53" || exit 1
+        printf "\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03org\x00\x00\x01\x00\x01" >&3
+        IFS= read -r -t 3 -N 1 -d "" _ <&3
+    ' _ "$1" 2>/dev/null
+}
+
+# no_udp_dns <server>: no reply to a UDP DNS query within 3 s.
+no_udp_dns() { ! udp_dns "$1"; }
