@@ -5,8 +5,8 @@
 # - start on a user-defined network (Docker's embedded DNS 127.0.0.11 as
 #   upstream) in policy deny, the start gate, a restart and a second run of
 #   the entrypoint in place (resolv.conf already points to dnsmasq)
-# - only dnsmasq reaches 127.0.0.11; a ready marker of an earlier start is
-#   not accepted
+# - only dnsmasq reaches 127.0.0.11 (root is redirected to dnsmasq); a ready
+#   marker of an earlier start is not accepted
 # - fail closed: (a) without NET_ADMIN the container stops within 15 s;
 #   (b) with a broken dnsmasq it keeps running in lock-down (no outbound
 #   TCP, no DNS via 127.0.0.11, no ready marker, wait-ready.sh fails);
@@ -57,7 +57,8 @@ expect() {
 
 # Helpers for the container scripts: tcp <host> <port> connects within 5 s;
 # udp_dns <server> sends a DNS query (example.org, A) to UDP port 53 and
-# succeeds if any reply arrives within 3 s.
+# succeeds if any reply arrives within 3 s; udp_rcode <server> sends a query
+# for example.com (A) and prints the response code (0 NOERROR, 3 NXDOMAIN).
 # shellcheck disable=SC2016 # expanded in the container
 helpers='
 tcp() { timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; }
@@ -66,6 +67,14 @@ udp_dns() {
         exec 3<>"/dev/udp/$1/53" || exit 1
         printf "\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03org\x00\x00\x01\x00\x01" >&3
         IFS= read -r -t 3 -N 1 -d "" _ <&3
+    '"'"' _ "$1" 2>/dev/null
+}
+udp_rcode() {
+    timeout 5 bash -c '"'"'
+        exec 3<>"/dev/udp/$1/53" || exit 1
+        printf "\x12\x35\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01" >&3
+        set -- $(timeout 3 dd bs=512 count=1 <&3 2>/dev/null | od -An -tu1 -N4)
+        [ "$#" -eq 4 ] && echo $(($4 & 15))
     '"'"' _ "$1" 2>/dev/null
 }
 '
@@ -113,6 +122,10 @@ healthy() {
     inside "$c" "$1: no TCP to 1.1.1.1:443" '! tcp 1.1.1.1 443'
     # Only dnsmasq may query Docker's embedded DNS (it forwards out).
     inside_as dnsmasq "$c" "$1: dnsmasq user reaches 127.0.0.11 (probe works)" 'udp_dns 127.0.0.11'
+    # Root (e.g. dockerd of docker-in-docker forwarding for nested containers
+    # started before the firewall) asking dnsmasq's upstream gets dnsmasq.
+    inside_as dnsmasq "$c" "$1: dnsmasq user gets the real 127.0.0.11 (example.com NOERROR)" '[ "$(udp_rcode 127.0.0.11)" = 0 ]'
+    inside "$c" "$1: root asking 127.0.0.11 gets dnsmasq (example.com NXDOMAIN)" '[ "$(udp_rcode 127.0.0.11)" = 3 ]'
     inside_as 65534 "$c" "$1: non-root: no UDP DNS to 127.0.0.11" '! udp_dns 127.0.0.11'
     inside_as 65534 "$c" "$1: non-root: no TCP to 127.0.0.11:53" '! tcp 127.0.0.11 53'
     inside_as 65534 "$c" "$1: non-root: DNS to dnsmasq works" 'udp_dns 127.0.0.1'

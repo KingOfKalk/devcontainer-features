@@ -118,7 +118,12 @@ fi
 # ruleset (empty sets) it must start fresh, not answer from its cache.
 stop_dnsmasq
 
-err="$(nft -f "$SHARE_DIR/firewall.nft" 2>&1)" || fail_closed "cannot load the nftables ruleset: $err"
+# The ruleset and dnsmasq's upstreams (sets dns_upstream4/6) in one
+# transaction.
+elements="$( (fw_render_upstream_elements "${upstreams[@]}") 2>&1)" ||
+    fail_closed "cannot render the upstream set: ${elements#'(!) firewall: '}"
+err="$({ cat "$SHARE_DIR/firewall.nft" && printf '%s\n' "$elements"; } | nft -f - 2>&1)" ||
+    fail_closed "cannot load the nftables ruleset: $err"
 
 err="$(dnsmasq --conf-file="$SHARE_DIR/dnsmasq.conf" --pid-file="$PIDFILE" 2>&1)" ||
     fail_closed "cannot start dnsmasq: $err"

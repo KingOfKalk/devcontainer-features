@@ -53,6 +53,7 @@ chain_of() {
 
 sub_nft() ( fw_render_nft )
 sub_dnsmasq() ( fw_render_dnsmasq "$@" )
+sub_upstream() ( fw_render_upstream_elements "$@" )
 
 # --- fw_render_nft: empty lists, defaults ---
 fw_reset
@@ -106,11 +107,19 @@ assert_contains "$output" "ip daddr 127.0.0.11 meta skuid != 101 drop" \
 assert_before "$output" "ct state established,related accept" "ip daddr 127.0.0.11 meta skuid != 101 drop" \
     "established (replies) before the 127.0.0.11 drop"
 assert_before "$output" "ip daddr 127.0.0.11 meta skuid != 101 drop" "meta skuid { 0, 101 } accept" \
-    "127.0.0.11 drop before the port 53 uid exemption (root gets no 127.0.0.11)"
+    "127.0.0.11 drop before the port 53 uid exemption (root reaches 127.0.0.11 only redirected)"
 assert_before "$output" "ip daddr 127.0.0.11 meta skuid != 101 drop" "oif \"lo\" accept" \
     "127.0.0.11 drop before loopback accept"
 # uid exemption scope: one port-53 accept and the 127.0.0.11 drop, nothing else.
-assert_eq 2 "$(count_lines "$out" "skuid")" "exactly two skuid rules in the ruleset"
+assert_eq 3 "$(count_lines "$(chain_of "$out" output)" "skuid")" "exactly three skuid rules in the filter output chain"
+assert_eq 5 "$(count_lines "$out" "skuid")" "plus the two root (uid 0) redirects of root_dns"
+# NAT runs after the filter output chain (nat chains hook in at -100 whatever
+# their priority), so root's queries to the upstreams (also 127.0.0.11) pass
+# here and root_dns sends them to dnsmasq.
+assert_contains "$output" "meta skuid 0 ip daddr @dns_upstream4 meta l4proto { tcp, udp } th dport 53 accept" \
+    "output: root to an IPv4 upstream passes (redirected by root_dns)"
+assert_before "$output" "meta skuid 0 ip daddr @dns_upstream4" "ip daddr 127.0.0.11 meta skuid != 101 drop" \
+    "output: the upstream pass comes before the 127.0.0.11 drop"
 assert_eq 1 "$(count_lines "$out" "skuid { 0, 101 }")" "one uid exemption rule"
 assert_eq 1 "$(printf '%s\n' "$out" | grep -F "skuid { 0, 101 }" | grep -c -F "th dport 53 meta")" \
     "uid exemption only for port 53"
@@ -166,6 +175,95 @@ FW_INGRESS_POLICY=deny
 out="$(fw_render_nft)"
 assert_contains "$(chain_of "$out" input)" "policy drop;" "ingress deny: input policy drop"
 assert_contains "$(chain_of "$out" output)" "policy accept;" "ingress deny leaves output policy"
+
+# --- fw_render_nft: docker-in-docker (nested containers on docker0, br-*) ---
+fw_reset
+FW_EGRESS_POLICY=deny
+FW_INGRESS_POLICY=deny
+FW_INGRESS_ALLOW="10.0.0.0/8"
+out="$(fw_render_nft)"
+output="$(chain_of "$out" output)"
+input="$(chain_of "$out" input)"
+forward="$(chain_of "$out" forward)"
+nat="$(chain_of "$out" nested_dns)"
+# Nested DNS: every port-53 query from a Docker bridge that is not meant for
+# a container on a bridge goes to dnsmasq, which listens on the bridge
+# addresses (redirect = primary address of the incoming interface).
+assert_contains "$nat" "type nat hook prerouting priority -110; policy accept;" \
+    "nested_dns: nat prerouting before Docker's DNAT, never drops"
+assert_contains "$nat" 'iifname "docker0" meta l4proto { tcp, udp } th dport 53 redirect' \
+    "nested_dns: DNS from the default bridge to dnsmasq"
+assert_contains "$nat" 'iifname "br-*" meta l4proto { tcp, udp } th dport 53 redirect' \
+    "nested_dns: DNS from user-defined networks to dnsmasq"
+assert_contains "$nat" 'fib daddr oifname "docker0" return' "nested_dns: DNS servers on docker0 are not redirected"
+assert_contains "$nat" 'fib daddr oifname "br-*" return' "nested_dns: DNS servers on br-* are not redirected"
+assert_before "$nat" 'fib daddr oifname "docker0" return' 'iifname "docker0" meta l4proto' \
+    "nested_dns: same-bridge exemption before the redirect"
+assert_before "$nat" 'fib daddr oifname "br-*" return' 'iifname "docker0" meta l4proto' \
+    "nested_dns: br-* exemption before the redirect"
+assert_eq 2 "$(count_lines "$nat" " redirect")" "nested_dns: two redirects"
+assert_not_contains "$nat" "dnat" "nested_dns: redirect only, no DNAT to other hosts"
+assert_eq 4 "$(count_lines "$out" "th dport 53 redirect")" "redirects only in nested_dns and root_dns"
+# input: DNS from nested containers to dnsmasq, nothing else from the bridges.
+assert_contains "$input" 'iifname "docker0" meta l4proto { tcp, udp } th dport 53 accept' \
+    "input: DNS from the default bridge"
+assert_contains "$input" 'iifname "br-*" meta l4proto { tcp, udp } th dport 53 accept' \
+    "input: DNS from user-defined networks"
+assert_eq 2 "$(count_lines "$input" "iifname")" "input: only the two bridge DNS rules"
+assert_before "$input" 'iifname "docker0"' "ip saddr 10.0.0.0/8 accept" \
+    "input: nested DNS before the ingress rules"
+assert_contains "$input" "policy drop;" "ingress deny still drops the rest"
+# forward: traffic within the bridges, before the DNS drop and egress rules.
+assert_contains "$forward" 'iifname "docker0" oifname "docker0" accept' "forward: within the default bridge"
+assert_contains "$forward" 'iifname "br-*" oifname "br-*" accept' "forward: within user-defined networks"
+assert_before "$forward" "ct state established,related accept" 'iifname "docker0" oifname "docker0" accept' \
+    "forward: established first"
+assert_before "$forward" 'iifname "br-*" oifname "br-*" accept' "th dport { 53, 853 } drop" \
+    "forward: bridge-local traffic before the DNS drop"
+assert_before "$forward" "th dport { 53, 853 } drop" "jump egress_rules" "forward: DNS drop before egress rules"
+assert_eq 2 "$(count_lines "$forward" "iifname")" "forward: no other interface exceptions"
+assert_contains "$forward" "policy drop;" "forward: egress deny drops the rest"
+# output: this container to its nested containers (also docker-proxy for
+# published ports), after the DNS drop.
+assert_contains "$output" 'oifname "docker0" accept' "output: to the default bridge"
+assert_contains "$output" 'oifname "br-*" accept' "output: to user-defined networks"
+assert_before "$output" "th dport { 53, 853 } drop" 'oifname "docker0" accept' \
+    "output: DNS drop before the bridge accept"
+assert_before "$output" 'oifname "br-*" accept' "jump egress_rules" "output: bridges before egress rules"
+assert_eq 2 "$(count_lines "$output" "oifname")" "output: no other interface exceptions"
+assert_eq 0 "$(count_lines "$out" "192.168.")" "no private ranges hardcoded"
+assert_eq 0 "$(count_lines "$out" "172.")" "no Docker subnets hardcoded"
+
+# --- fw_render_nft: root's queries to dnsmasq's upstreams go to dnsmasq ---
+# dockerd (root) forwards the DNS of nested containers from this namespace to
+# the nameservers it read from resolv.conf; for containers started before the
+# entrypoint (restart policies) those are dnsmasq's upstreams.
+root_dns="$(chain_of "$out" root_dns)"
+assert_contains "$out" "set dns_upstream4 {" "dns_upstream4 set declared"
+assert_contains "$out" "set dns_upstream6 {" "dns_upstream6 set declared"
+assert_contains "$root_dns" "type nat hook output priority -120; policy accept;" \
+    "root_dns: nat output before the filter output chain (-110) and Docker's DNAT (-100)"
+assert_contains "$root_dns" "meta skuid 0 ip daddr @dns_upstream4 meta l4proto { tcp, udp } th dport 53 redirect" \
+    "root_dns: root to an IPv4 upstream goes to dnsmasq"
+assert_contains "$root_dns" "meta skuid 0 ip6 daddr @dns_upstream6 meta l4proto { tcp, udp } th dport 53 redirect" \
+    "root_dns: root to an IPv6 upstream goes to dnsmasq"
+assert_eq 2 "$(count_lines "$root_dns" " redirect")" "root_dns: two rules"
+assert_eq 2 "$(count_lines "$root_dns" "meta skuid 0 ")" "root_dns: root only (dnsmasq and other users untouched)"
+assert_eq 0 "$(printf '%s\n' "$out" | grep -E '^[[:space:]]*elements' | grep -c .)" \
+    "upstream sets are filled at start, not at build"
+
+# --- fw_render_upstream_elements ---
+out="$(fw_render_upstream_elements 127.0.0.11 2001:db8::53 10.0.0.2)"
+assert_eq "add element inet firewall dns_upstream4 { 127.0.0.11, 10.0.0.2 }" \
+    "$(printf '%s\n' "$out" | grep dns_upstream4)" "IPv4 upstreams in one element command"
+assert_eq "add element inet firewall dns_upstream6 { 2001:db8::53 }" \
+    "$(printf '%s\n' "$out" | grep dns_upstream6)" "IPv6 upstreams in one element command"
+assert_eq 2 "$(printf '%s\n' "$out" | grep -c .)" "two commands"
+out="$(fw_render_upstream_elements 192.168.65.7)"
+assert_eq "add element inet firewall dns_upstream4 { 192.168.65.7 }" "$out" "no command for an empty family"
+assert_eq "" "$(fw_render_upstream_elements)" "no upstreams: nothing"
+assert_fails "invalid upstream rejected" sub_upstream 'x; flush ruleset'
+assert_fails "CIDR rejected" sub_upstream 10.0.0.0/8
 
 # --- fw_render_nft: most specific IP/CIDR wins ---
 fw_reset
@@ -257,9 +355,14 @@ assert_fails "fw_render_nft rejects an invalid policy" sub_nft
 # --- fw_render_dnsmasq: base config ---
 fw_reset
 out="$(fw_render_dnsmasq 127.0.0.11)"
-for line in no-resolv listen-address=127.0.0.1 bind-interfaces user=dnsmasq; do
+# Loopback plus the Docker bridges of docker-in-docker (nested containers);
+# bind-dynamic binds bridges created after the start.
+for line in no-resolv listen-address=127.0.0.1 interface=docker0 'interface=br-*' bind-dynamic user=dnsmasq; do
     assert_eq 1 "$(printf '%s\n' "$out" | grep -c -x -F -- "$line")" "dnsmasq base line $line"
 done
+assert_not_contains "$out" "bind-interfaces" "dnsmasq: bind-dynamic replaces bind-interfaces"
+assert_eq 2 "$(count_lines "$out" "interface=")" "dnsmasq: no other interfaces"
+assert_eq 1 "$(count_lines "$out" "listen-address=")" "dnsmasq: one listen address"
 
 # --- fw_render_dnsmasq: policy allow ---
 fw_reset
@@ -370,5 +473,7 @@ assert_not_contains "$forward" "accept" "lock-down: nothing is forwarded"
 assert_not_contains "$out" "established" "lock-down: open connections are cut too"
 assert_eq 0 "$(printf '%s\n' "$out" | grep -c -E '^[[:space:]]*set ')" "lock-down: no sets"
 assert_eq 3 "$(count_lines "$out" "policy drop;")" "lock-down: all three hooks drop"
+assert_not_contains "$out" "nat" "lock-down: no nested DNS redirect"
+assert_not_contains "$out" "docker0" "lock-down: no bridge exceptions"
 
 assert_done

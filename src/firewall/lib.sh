@@ -273,6 +273,23 @@ fw_render_nft() {
         'set egress_allow4 {' $'\ttype ipv4_addr' '}' \
         'set egress_allow6 {' $'\ttype ipv6_addr' '}' \
         '' \
+        "# dnsmasq's upstream nameservers, added by the entrypoint at start." \
+        'set dns_upstream4 {' $'\ttype ipv4_addr' '}' \
+        'set dns_upstream6 {' $'\ttype ipv6_addr' '}' \
+        '' \
+        "# Root's queries to dnsmasq's upstreams go to dnsmasq instead: dockerd of" \
+        '# docker-in-docker forwards the DNS of nested containers on user-defined' \
+        '# networks from this namespace as root, to the nameservers resolv.conf' \
+        '# had when the container started; for containers started before the' \
+        '# entrypoint (restart policies) these are the upstreams. NAT runs after' \
+        '# the filter output chain (nat chains hook in at -100), which lets these' \
+        "# pass; priority -120 puts this chain before Docker's DNAT of 127.0.0.11." \
+        '# dnsmasq itself (not root) still reaches the upstreams.' \
+        'chain root_dns {'
+    fw_rules 'type nat hook output priority -120; policy accept;' \
+        'meta skuid 0 ip daddr @dns_upstream4 meta l4proto { tcp, udp } th dport 53 redirect' \
+        'meta skuid 0 ip6 daddr @dns_upstream6 meta l4proto { tcp, udp } th dport 53 redirect'
+    fw_block '}' '' \
         '# Egress IP/CIDR entries (most specific first), then the IPs of allowed' \
         '# domains. Shared by output and forward (docker-in-docker containers).' \
         'chain egress_rules {'
@@ -288,32 +305,64 @@ fw_render_nft() {
         '# - 127.0.0.11 (Docker, fixed address) also listens on random ports, the' \
         '#   DNAT targets, so only dnsmasq may reach that address at all.' \
         '# - Port 53 out: dnsmasq (its upstream queries) and root. Root because' \
-        "#   dockerd's embedded resolver forwards external queries from inside" \
-        "#   the container's network namespace as uid 0 when the host's resolver" \
-        '#   is not on host loopback. A root remote user is no hard boundary anyway.' \
+        "#   dockerd's embedded resolver forwards to --dns servers from inside" \
+        "#   the container's network namespace as uid 0 (resolv.conf servers from" \
+        '#   the host namespace). A root remote user is no hard boundary anyway.' \
+        "# - Root to dnsmasq's upstreams on port 53, also 127.0.0.11: redirected to" \
+        '#   dnsmasq by root_dns.' \
         '# - Queries to dnsmasq on 127.0.0.1.' \
+        '# Docker bridges (docker0, br-*) of docker-in-docker are local like lo:' \
+        '# this container reaches its nested containers, also their published' \
+        '# ports through docker-proxy.' \
         'chain output {'
     fw_rules "type filter hook output priority -110; policy $(fw_policy "${FW_EGRESS_POLICY:-}");" \
         "$established" \
         "$nd" \
         "$mld" \
+        'meta skuid 0 ip daddr @dns_upstream4 meta l4proto { tcp, udp } th dport 53 accept' \
         "ip daddr 127.0.0.11 meta skuid != $uid drop" \
         "meta l4proto { tcp, udp } th dport 53 meta skuid { 0, $uid } accept" \
         'ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 accept' \
         "$dns_drop" \
         'oif "lo" accept' \
+        'oifname "docker0" accept' \
+        'oifname "br-*" accept' \
         'jump egress_rules'
-    fw_block '}' '' 'chain forward {'
+    fw_block '}' '' \
+        '# Nested containers (docker-in-docker): traffic within the Docker' \
+        "# bridges stays local (Docker's own rules isolate its networks from each" \
+        '# other); everything else they send passes the same egress rules.' \
+        'chain forward {'
     fw_rules "type filter hook forward priority 0; policy $(fw_policy "${FW_EGRESS_POLICY:-}");" \
         "$established" \
+        'iifname "docker0" oifname "docker0" accept' \
+        'iifname "br-*" oifname "br-*" accept' \
         "$dns_drop" \
         'jump egress_rules'
-    fw_block '}' '' 'chain input {'
+    fw_block '}' '' \
+        '# DNS of nested containers: whichever resolver they ask (the public' \
+        '# fallback dockerd gives them on the default bridge, the upstream of' \
+        "# Docker's embedded DNS on user-defined networks), port 53 from a Docker" \
+        '# bridge is redirected to dnsmasq, which listens on the bridge addresses.' \
+        '# Not redirected: DNS servers running in nested containers (their own' \
+        "# upstream queries are). Priority -110: before Docker's DNAT (-100)." \
+        'chain nested_dns {'
+    fw_rules 'type nat hook prerouting priority -110; policy accept;' \
+        'fib daddr oifname "docker0" return' \
+        'fib daddr oifname "br-*" return' \
+        'iifname "docker0" meta l4proto { tcp, udp } th dport 53 redirect' \
+        'iifname "br-*" meta l4proto { tcp, udp } th dport 53 redirect'
+    fw_block '}' '' \
+        '# From the Docker bridges only DNS to dnsmasq (see nested_dns); other' \
+        '# traffic of nested containers to this one follows the ingress rules.' \
+        'chain input {'
     fw_rules "type filter hook input priority 0; policy $(fw_policy "${FW_INGRESS_POLICY:-}");" \
         'iif "lo" accept' \
         "$established" \
         "$nd" \
-        "$mld"
+        "$mld" \
+        'iifname "docker0" meta l4proto { tcp, udp } th dport 53 accept' \
+        'iifname "br-*" meta l4proto { tcp, udp } th dport 53 accept'
     while IFS= read -r rule; do
         fw_rules "$rule"
     done < <(fw_ip_rules saddr "${FW_INGRESS_ALLOW:-}" "${FW_INGRESS_DENY:-}")
@@ -360,7 +409,10 @@ fw_render_dnsmasq() {
         fi
     done
     printf '%s\n' '# Generated by the firewall devcontainer feature; do not edit.' \
-        no-resolv listen-address=127.0.0.1 bind-interfaces user=dnsmasq \
+        no-resolv listen-address=127.0.0.1 \
+        '# The Docker bridges of docker-in-docker, for nested containers (nft' \
+        '# chain nested_dns); bind-dynamic also binds bridges created later.' \
+        interface=docker0 'interface=br-*' bind-dynamic user=dnsmasq \
         '# Denied domains and their subdomains: NXDOMAIN.'
     while IFS= read -r d; do
         denied[$d]=1
@@ -386,6 +438,40 @@ fw_render_dnsmasq() {
             printf 'server=%s\n' "$up"
         done
     fi
+}
+
+# fw_render_upstream_elements <upstream>...: prints the nft commands that add
+# dnsmasq's upstream nameservers (plain IPs) to the sets dns_upstream4/6, one
+# command per non-empty family. The entrypoint appends them to the ruleset in
+# the same "nft -f" transaction. Exits via fw_err on an invalid upstream.
+fw_render_upstream_elements() {
+    local up
+    local -a v4=() v6=()
+    for up in "$@"; do
+        case "$up" in */*) fw_err "invalid upstream nameserver: '$up'" ;; esac
+        case "$(fw_kind "$up")" in
+            ip4) v4+=("$up") ;;
+            ip6) v6+=("$up") ;;
+            *) fw_err "invalid upstream nameserver: '$up'" ;;
+        esac
+    done
+    if [ "${#v4[@]}" -gt 0 ]; then
+        printf 'add element inet firewall dns_upstream4 { %s }\n' "$(fw_join ', ' "${v4[@]}")"
+    fi
+    if [ "${#v6[@]}" -gt 0 ]; then
+        printf 'add element inet firewall dns_upstream6 { %s }\n' "$(fw_join ', ' "${v6[@]}")"
+    fi
+    return 0
+}
+
+# fw_join <separator> <item>...: prints the items joined by <separator>.
+fw_join() {
+    local sep="$1" out item
+    shift
+    out="$1"
+    shift
+    for item in "$@"; do out+="$sep$item"; done
+    printf '%s' "$out"
 }
 
 # fw_render_lockdown: prints the lock-down ruleset the entrypoint loads when
