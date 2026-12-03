@@ -79,7 +79,8 @@ done
 err="$( (fw_validate) 2>&1)" || fail_closed "invalid options in feature.env: ${err#'(!) firewall: '}"
 user="${FW_REMOTE_USER:-root}"
 
-# Later features or a postCreateCommand can add sudo grants again.
+# Features installed after this one, or anything run as root before the
+# start, can add sudo grants again.
 if [ "${FW_LOCK_SUDO:-}" = true ]; then
     ( fw_lock_sudo "$user" ) || fail_closed "lockSudo: cannot remove the passwordless sudo of '$user' (see above)"
 fi
