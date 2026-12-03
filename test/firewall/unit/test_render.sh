@@ -338,4 +338,32 @@ assert_fails "fw_render_dnsmasq rejects an invalid policy" sub_dnsmasq 127.0.0.1
 out="$( (fw_render_dnsmasq foo) 2>&1 >/dev/null || true)"
 assert_contains "$out" "(!) firewall:" "upstream error uses fw_err format"
 
+
+# --- fw_render_lockdown ---
+# Works without any FW_* option (the lock-down must load even when the
+# options or the generated files are broken).
+unset FW_EGRESS_POLICY FW_INGRESS_POLICY FW_EGRESS_ALLOW FW_EGRESS_DENY \
+    FW_INGRESS_ALLOW FW_INGRESS_DENY FW_LOCK_SUDO FW_DNSMASQ_UID
+assert_ok "fw_render_lockdown needs no options" fw_render_lockdown
+out="$(fw_render_lockdown)"
+assert_eq "table inet firewall" "$(printf '%s\n' "$out" | grep -v -e '^#' -e '^$' | sed -n 1p)" \
+    "lock-down starts by creating the table"
+assert_eq "delete table inet firewall" "$(printf '%s\n' "$out" | grep -v -e '^#' -e '^$' | sed -n 2p)" \
+    "then deletes it, so it replaces the normal ruleset atomically"
+assert_contains "$out" "table inet firewall {" "lock-down: full table definition follows"
+input="$(chain_of "$out" input)"
+output="$(chain_of "$out" output)"
+forward="$(chain_of "$out" forward)"
+assert_contains "$input" "type filter hook input priority 0; policy drop;" "lock-down: input drops"
+assert_contains "$output" "type filter hook output priority -110; policy drop;" \
+    "lock-down: output drops, before Docker's DNAT like the normal ruleset"
+assert_contains "$forward" "type filter hook forward priority 0; policy drop;" "lock-down: forward drops"
+assert_contains "$input" 'iif "lo" accept' "lock-down: loopback in"
+assert_contains "$output" 'oif "lo" accept' "lock-down: loopback out"
+assert_eq 2 "$(count_lines "$out" "accept")" "lock-down: loopback is the only accept"
+assert_not_contains "$forward" "accept" "lock-down: nothing is forwarded"
+assert_not_contains "$out" "established" "lock-down: open connections are cut too"
+assert_eq 0 "$(printf '%s\n' "$out" | grep -c -E '^[[:space:]]*set ')" "lock-down: no sets"
+assert_eq 3 "$(count_lines "$out" "policy drop;")" "lock-down: all three hooks drop"
+
 assert_done
