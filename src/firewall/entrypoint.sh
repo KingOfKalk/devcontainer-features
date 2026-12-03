@@ -91,10 +91,15 @@ elif id -nG "$user" 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
 fi
 
 # Upstream nameservers: the container's original resolv.conf, saved whenever
-# it comes from Docker (first start; Docker may rewrite it on a restart). If
-# it already points to dnsmasq (127.0.0.1, e.g. a restart Docker left it
-# alone), the saved copy is used.
+# it comes from Docker. Docker writes a new resolv.conf on every container
+# start, also after a change of the container's networks, so a start re-reads
+# the upstreams. The saved copy is used only if the file already points to
+# dnsmasq (127.0.0.1): on a second run of the entrypoint within one start, or
+# with a shared network namespace (network_mode: service:<x>, --network
+# container:<id>), where the file belongs to the other container and Docker
+# leaves it alone when only this container restarts.
 if ! fw_resolv_is_local "$RESOLV"; then
+    fw_log "upstream nameservers from $RESOLV"
     mapfile -t found < <(fw_resolv_upstreams "$RESOLV")
     [ "${#found[@]}" -gt 0 ] || fail_closed "no usable upstream nameserver in $RESOLV"
     if ! {
@@ -104,6 +109,8 @@ if ! fw_resolv_is_local "$RESOLV"; then
         ! mv -f "$UPSTREAM_FILE.tmp" "$UPSTREAM_FILE"; then
         fail_closed "cannot save the upstream nameservers to $UPSTREAM_FILE"
     fi
+else
+    fw_log "$RESOLV already points to dnsmasq (second run or shared network namespace): using the upstream nameservers saved in $UPSTREAM_FILE"
 fi
 mapfile -t upstreams < <(fw_resolv_upstreams "$UPSTREAM_FILE")
 [ "${#upstreams[@]}" -gt 0 ] ||
