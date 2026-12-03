@@ -720,11 +720,11 @@ fw_sudo_offenders() {
 # refuses the empty field today. The shadow password counts only if the
 # passwd one is "x". Locked hashes ("!...") and "*" values (no password, also
 # what crypt returns on failure) never count. The hash check needs perl
-# (perl-base, Essential on Debian and Ubuntu); without it, it is skipped with
-# a note. The hash goes to perl through the environment, not argv, so it does
-# not show in ps.
+# (perl-base, Essential on Debian and Ubuntu); without it, or if perl fails,
+# it is skipped with a note. The hash goes to perl through the environment,
+# not argv, so it does not show in ps.
 fw_password_is_empty() {
-    local pwent="${1:-}" shent="${2:-}" name pw sh hash
+    local pwent="${1:-}" shent="${2:-}" name pw sh hash rc=0
     [ -n "$pwent" ] || return 1
     IFS=: read -r name pw _ <<<"$pwent"
     [ -z "$pw" ] && return 0
@@ -741,8 +741,16 @@ fw_password_is_empty() {
         fw_log "lockSudo: perl not found, cannot check whether the password of '$name' is the hash of an empty string"
         return 1
     fi
+    # PERL5OPT and PERL5LIB from the container env must not change the check.
     # shellcheck disable=SC2016 # perl code, not shell
-    FW_PWHASH="$hash" perl -e 'my $h = $ENV{FW_PWHASH}; exit(crypt("", $h) eq $h ? 0 : 1)'
+    env -u PERL5OPT -u PERL5LIB FW_PWHASH="$hash" \
+        perl -e 'my $h = $ENV{FW_PWHASH}; exit(crypt("", $h) eq $h ? 0 : 1)' || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        1) return 1 ;;
+    esac
+    fw_log "lockSudo: perl failed (rc $rc), cannot check whether '$name' has the hash of an empty password"
+    return 1
 }
 
 # fw_lock_sudo <user>: removes the passwordless sudo of <user> and verifies it.

@@ -104,5 +104,31 @@ assert_fails "no perl: hash of the empty string not detected" no_perl "$pwent" "
 out="$(no_perl "$pwent" "u:$sh6:20425:0:99999:7:::" || true)"
 assert_contains "$out" "lockSudo: perl not found, cannot check whether the password of 'u' is the hash of an empty string" "no perl: log note"
 assert_ok "no perl: an empty field is still detected" no_perl "$pwent" 'u::20425:0:99999:7:::'
+# fake_perl <rc> <entries...>: runs the check with a fake perl first on PATH
+# that always exits with <rc>.
+fake_perl() {
+    local dir="$TMP/perl$1"
+    mkdir -p "$dir"
+    printf '#!/bin/sh\nexit %s\n' "$1" >"$dir/perl"
+    chmod +x "$dir/perl"
+    shift
+    local PATH="$dir:$PATH"
+    fw_password_is_empty "$@"
+}
+shsecret="$(mkhash secret '$6$saltsalt$')"
+# A perl that always matches: the fake is used, and the "!" / "*" guard runs
+# before perl.
+assert_ok "fake perl 0: is used (any hash detected)" fake_perl 0 "$pwent" "u:$shsecret:20425:0:99999:7:::"
+for v in "!$sh6" "*$sh6" '!!' '!' '*'; do
+    assert_fails "fake perl 0: [$v] not detected (guard before perl)" fake_perl 0 "$pwent" "u:$v:20425:0:99999:7:::"
+done
+# perl failing (rc other than 0 or 1): not detected, with a note.
+assert_fails "perl fails: not detected" fake_perl 2 "$pwent" "u:$sh6:20425:0:99999:7:::"
+out="$(fake_perl 2 "$pwent" "u:$sh6:20425:0:99999:7:::" || true)"
+assert_contains "$out" "lockSudo: perl failed (rc 2), cannot check whether 'u' has the hash of an empty password" "perl fails: log note"
+assert_not_contains "$out" "$sh6" "perl fails: the hash is not logged"
+# PERL5OPT and PERL5LIB from the environment do not break the check.
+assert_ok "PERL5OPT/PERL5LIB ignored" env PERL5OPT=-MNoSuchModule PERL5LIB=/nonexistent \
+    bash -c '. ../../../src/firewall/lib.sh; fw_password_is_empty "$1" "$2"' _ "$pwent" "u:$sh6:20425:0:99999:7:::"
 
 assert_done
