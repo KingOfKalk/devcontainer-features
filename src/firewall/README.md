@@ -1,6 +1,6 @@
 # Firewall (firewall)
 
-Controls outgoing (egress) and incoming (ingress) connections of a dev container by IP, CIDR and domain. Built for AI coding agents: the agent runs as the remote user and cannot switch the firewall off, as long as `lockSudo` is on.
+Controls outgoing (egress) and incoming (ingress) connections of a dev container by IP, CIDR and domain. Built for AI coding agents: the agent runs as the remote user and cannot switch the firewall off, as long as `lockSudo` is on, the remote user is not root, is not in the `docker` group and has no other route to root (see [Limitations](#limitations)).
 
 - Filtering uses [nftables](https://wiki.nftables.org/). [dnsmasq](https://thekelleys.org.uk/dnsmasq/doc.html) is the container's DNS resolver: it blocks denied domains and records the IPs of allowed domains in nftables sets, so rotating CDN IPs keep working.
 - Two typical uses: allow everything and block a few targets, or block everything and allow a few.
@@ -28,7 +28,7 @@ See [Usage](#usage) for the three common set-ups.
 | `ingressPolicy` | `allow` \| `deny` | `allow` | Default for incoming connections that match no list entry. |
 | `ingressAllow` | string | `""` | Source IPs and CIDRs allowed in. No domains. |
 | `ingressDeny` | string | `""` | Source IPs and CIDRs blocked. No domains. |
-| `lockSudo` | boolean | `true` | Remove passwordless sudo of the remote user, so the firewall is a hard boundary. With `false` the user can switch the firewall off with `sudo`. |
+| `lockSudo` | boolean | `true` | Remove passwordless sudo of the remote user, so the firewall can be a hard boundary (it holds only under the conditions in [Limitations](#limitations)). With `false` the user can switch the firewall off with `sudo`. |
 
 ### List format
 
@@ -38,11 +38,12 @@ See [Usage](#usage) for the three common set-ups.
 | Type | Examples | Notes |
 |------|----------|-------|
 | IPv4 | `203.0.113.7` | Four decimal octets, no leading zeros (`010.0.0.1` is rejected). |
-| IPv4 CIDR | `10.0.0.0/8` | Prefix `0` to `32`, no leading zeros. |
+| IPv4 CIDR | `10.0.0.0/8` | Prefix `0` to `32`, no leading zeros. Host bits are ignored: write the network address. |
 | IPv6 | `2001:db8::7` | Hex groups with at most one `::`. No zone index (`%eth0`), no embedded IPv4 (`::ffff:1.2.3.4`). |
-| IPv6 CIDR | `2001:db8::/32` | Prefix `0` to `128`. |
+| IPv6 CIDR | `2001:db8::/32` | Prefix `0` to `128`. Host bits are ignored, as for IPv4. |
 | Domain | `npmjs.org` | Covers the domain and all its subdomains. Letters, digits and `-` in labels of at most 63 characters; no wildcards (`*.example.com`), no trailing dot, no underscores. Write internationalized names in punycode (`xn--...`). |
 
+- Host bits of a CIDR are masked off, not rejected: `10.1.2.3/8` is the same as `10.0.0.0/8` and blocks or allows the whole `/8`; `2001:db8::1/32` is `2001:db8::/32`.
 - Ingress lists accept only IPs and CIDRs.
 - An invalid entry fails the image build, not the container start.
 - Option values must not contain `"`, `$`, `` ` `` or `\`. The devcontainer CLI passes option values to the installer unescaped. Valid entries never need these characters.
@@ -55,7 +56,7 @@ See [Usage](#usage) for the three common set-ups.
 - The identical entry on both lists is denied.
 - An explicit IP or CIDR deny beats IPs learned from an allowed domain.
 - Denied domains get `NXDOMAIN` in both policies. A denied domain has no IP rule; it is blocked at DNS level only (see [Limitations](#limitations)).
-- With `egressPolicy: deny`, DNS answers only allowed domains (and their subdomains) and unqualified names such as compose service names (forwarded to the container's original resolver). Everything else gets `NXDOMAIN`. So names the container needs, such as `host.docker.internal`, must be on `egressAllow`.
+- With `egressPolicy: deny`, DNS answers only allowed domains (and their subdomains) and unqualified names such as compose service names (forwarded to the container's original resolver). Everything else gets `NXDOMAIN`. So names the container needs, such as `host.docker.internal`, must be on `egressAllow` (as a domain, or as its IP if it resolves via `/etc/hosts`, see [Common allow entries](#common-allow-entries-for-deny-mode)).
 - With `egressPolicy: allow`, DNS forwards every name except denied domains.
 
 ### Always allowed
@@ -145,20 +146,21 @@ A starting point, not a complete list. Add what your tools need and trim what th
 | VS Code server and updates ([VS Code network docs](https://code.visualstudio.com/docs/setup/network)) | `update.code.visualstudio.com`, `vscode.download.prss.microsoft.com` |
 | VS Code extensions (marketplace) | `marketplace.visualstudio.com`, `vsassets.io` |
 | GitHub (git, API, `gh`) | `github.com`, `githubusercontent.com` |
-| Docker host from the container | `host.docker.internal` |
+| Docker host from the container | `host.docker.internal`, or its IP (see below) |
 | npm | `npmjs.org` |
 | Python | `pypi.org`, `pythonhosted.org` |
 | Rust | `crates.io`, `rust-lang.org` |
-| Go | `golang.org` |
+| Go | `golang.org`, `go.dev` |
 | Your AI provider's API | for example `anthropic.com` |
 
+- Allow only what you need. Every allowed domain (`github.com`, `npmjs.org`, ...) is a possible data path for an agent.
 - A domain entry also covers all subdomains, so `github.com` covers `api.github.com`.
-- `host.docker.internal` is often resolved from `/etc/hosts` (for example with `--add-host=host.docker.internal:host-gateway`), not by DNS. Domain entries only take effect for names resolved through DNS. If connections to the host still fail, check `getent hosts host.docker.internal` and allow that IP.
+- `host.docker.internal`: allow the domain, or its IP if the name resolves via `/etc/hosts` (for example with `--add-host=host.docker.internal:host-gateway`) and not through DNS. Domain entries only take effect for names resolved through DNS. Check with `getent hosts host.docker.internal`.
 - VS Code may download its server from the first two hosts inside the container. Allow them, or preinstall the server in the image.
 
 ## Localhost and MCP servers
 
-- Loopback is always open. A service inside the container, for example an MCP server on `localhost:3000`, works in every policy.
+- Loopback is always open, except DNS (ports 53 and 853) to anything but the firewall's resolver, and Docker's resolver `127.0.0.11` (see [Rules](#rules)). A service inside the container, for example an MCP server on `localhost:3000`, works in every policy.
 - `localhost` resolves through `/etc/hosts`, not through dnsmasq.
 - The outbound calls of such a server are filtered like any other process. In deny mode, allow the API domains it calls.
 - A server on the host is not `localhost`. Reach it via `host.docker.internal` and, in deny mode, allow that entry (see above).
@@ -168,9 +170,10 @@ A starting point, not a complete list. Add what your tools need and trim what th
 
 - The firewall loads at every container start (the feature's entrypoint, as root). Rules come from the options at build time.
 - The devcontainer CLI does not wait for entrypoints. The feature's `postStartCommand` waits (up to 30 s) until the firewall is ready, so `postStartCommand`s of later features and of your `devcontainer.json` (for example starting an agent) run after it. Terminals opened in the first moments are not gated.
+- Only `postStartCommand` is gated. On the first create, `onCreateCommand`, `updateContentCommand` and `postCreateCommand` run before it and are not gated. Entrypoints of features installed before `firewall` also run before the rules load. Start agents from `postStartCommand`.
 - Connections opened before the rules loaded are dropped.
 - The container fails closed. If the firewall cannot start (not running as root, `NET_ADMIN` missing, dnsmasq or nftables error, `lockSudo` cannot be verified), the entrypoint prints `(!) firewall: ...` to the container log and loads a lock-down ruleset: only loopback works and the container stays debuggable (`docker exec`). If even that fails, the container stops. After a lock-down, the feature's `postStartCommand` times out and fails.
-- With `lockSudo`, passwordless sudo is removed at build time and again at every start (later features or a `postCreateCommand` may add it back), then checked. If it cannot be removed, the container fails closed.
+- With `lockSudo`, passwordless sudo is removed at build time and again at every start, then checked. If it cannot be removed, the container fails closed. The start-time check runs before `postCreateCommand` on the first create, so a `postCreateCommand` (or a later feature's script) can add sudo back for that session; it is removed again at the next start.
 - At start, a warning is printed if the remote user is root or in the `docker` group: there is no hard boundary then.
 - The container must start as root (no non-root `containerUser`), because the entrypoint needs root.
 
@@ -191,12 +194,12 @@ With [docker-in-docker](https://github.com/devcontainers/features/tree/main/src/
 
 ## Limitations
 
-- **Shared CDN IPs.** Allowing `npmjs.org` also allows other sites that use the same IPs. The same applies to an allowed child of a denied parent: if `example.com` is denied and `this.example.com` allowed, a program that connects by IP to an address both share reaches `example.com`.
+- **Shared CDN IPs.** Allowing `npmjs.org` also allows other sites that use the same IPs. The same applies to an allowed child of a denied parent: if `example.com` is denied and `this.example.com` allowed, a program that connects by IP to an address both share reaches `example.com`. IPs learned for allowed domains stay allowed until the next container start; there is no timeout.
 - **Domain deny can be bypassed.** A denied domain is blocked only at DNS level. DNS-over-HTTPS or a hardcoded IP gets around it. IP and CIDR denies always hold.
-- **Root or the `docker` group: no hard boundary.** A root remote user, or one in the `docker` group (for example `docker run --privileged --net=host` with docker-in-docker), can switch the firewall off. Root may also send DNS on port 53 to any IP.
+- **Root, the `docker` group or any other route to root: no hard boundary.** A root remote user, one in the `docker` group (for example `docker run --privileged --net=host` with docker-in-docker) or one with another way to become root (a setuid binary, a sudo rule `lockSudo` does not understand) can switch the firewall off. Root may also send DNS on port 53 to any IP.
 - **`lockSudo` removes `sudo apt-get`.** Install packages at build time.
 - **Published ports.** Connections to ports published with `-p` or `appPort` arrive from the Docker gateway, not from the real client, so ingress rules cannot filter real external clients. With `ingressPolicy: deny` these connections are blocked unless the gateway address is in `ingressAllow`.
-- **Terminals in the first moments after start** are not gated (see [Container start](#container-start)).
+- **Terminals in the first moments after start** are not gated, and neither are `onCreateCommand`, `updateContentCommand` and `postCreateCommand` on the first create (see [Container start](#container-start)). Start agents from `postStartCommand`.
 - **DNS leaks.** With `egressPolicy: allow`, lookups of any name that is not denied leave the container. In deny mode, queries for allowed domains (and their subdomains) and unqualified names are still forwarded.
 - **Rule changes need a rebuild.** The rules are generated at build time.
 - **`--pid=host`** weakens the start gate: the start time of PID 1 is then not specific to the container. A `/proc` mounted with `hidepid` makes the gate always time out.
