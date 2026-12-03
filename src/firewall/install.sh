@@ -2,7 +2,8 @@
 # Installs the firewall feature at build time (root): nftables, dnsmasq (binary
 # only, no service), conntrack, the validated options as feature.env, the
 # rendered nftables ruleset, and, with lockSudo, removes the passwordless sudo
-# of the remote user. The ruleset is loaded at container start.
+# of the remote user. entrypoint.sh loads the ruleset at container start;
+# wait-ready.sh (postStartCommand) waits for it.
 set -euo pipefail
 
 FEATURE_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -69,6 +70,8 @@ FW_REMOTE_USER="${_REMOTE_USER:-root}"
 
 install -d -m 0755 -o root -g root "$SHARE_DIR"
 install -m 0644 -o root -g root "$FEATURE_DIR/lib.sh" "$SHARE_DIR/lib.sh"
+install -m 0755 -o root -g root "$FEATURE_DIR/entrypoint.sh" "$SHARE_DIR/entrypoint.sh"
+install -m 0755 -o root -g root "$FEATURE_DIR/wait-ready.sh" "$SHARE_DIR/wait-ready.sh"
 
 {
     printf 'FW_EGRESS_POLICY=%s\n' "$(shell_quote "$FW_EGRESS_POLICY")"

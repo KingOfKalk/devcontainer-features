@@ -63,5 +63,7 @@
   "installsAfter": [
     "ghcr.io/devcontainers/features/common-utils",
     "ghcr.io/devcontainers/features/docker-in-docker"
-  ]
+  ],
+  "entrypoint": "/usr/local/share/firewall/entrypoint.sh",
+  "postStartCommand": "/usr/local/share/firewall/wait-ready.sh"
 }
