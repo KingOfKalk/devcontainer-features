@@ -34,25 +34,46 @@ log="$work.log"
 net="firewall-host-test-$$"
 dwork="$(mktemp -d)"
 dnet="firewall-host-dind-$$"
-dvols=""
+dind_image="mcr.microsoft.com/devcontainers/base:ubuntu-24.04"
 label="firewall-host-test=$$"
 failed=()
+# The images that were absent before the run, so only the run pulled them.
+new_images=()
 
+# track_images <ref...>: remembers the images that are not on the host yet.
+track_images() {
+    local ref
+    for ref in "$@"; do
+        docker image inspect "$ref" >/dev/null 2>&1 || new_images+=("$ref")
+    done
+}
+
+# Removes what the run created: containers, networks, the named volumes of
+# its containers, the images the devcontainer CLI built and the images it
+# pulled that were absent before. Pre-existing images and volumes stay. The
+# pulled images go without -f, so one that another container uses stays too.
+# The BuildKit cache stays (it cannot be scoped to one run).
 cleanup() {
-    local ids
+    local ids vols
     # Two queries: several label filters in one query must all match.
     ids="$(
         docker ps -aq --filter "label=devcontainer.local_folder=$work"
         docker ps -aq --filter "label=devcontainer.local_folder=$dwork"
         docker ps -aq --filter "label=$label"
     )"
-    # shellcheck disable=SC2086 # one id per word
-    [ -z "$ids" ] || docker rm -f $ids >/dev/null
+    # The volumes docker-in-docker created for its container, read before the
+    # containers go. Also set when "devcontainer up" failed.
+    vols=""
+    if [ -n "$ids" ]; then
+        # shellcheck disable=SC2086 # one id per word
+        vols="$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' $ids 2>/dev/null)"
+        # shellcheck disable=SC2086 # one id per word
+        docker rm -f $ids >/dev/null
+    fi
     docker network rm "$net" >/dev/null 2>&1
     docker network rm "$dnet" >/dev/null 2>&1
-    # The volumes docker-in-docker created for its container.
     # shellcheck disable=SC2086 # one name per word
-    [ -z "$dvols" ] || docker volume rm $dvols >/dev/null
+    [ -z "$vols" ] || docker volume rm $vols >/dev/null 2>&1
     # The images the devcontainer CLI built for this run (named after the
     # workspace folders).
     ids="$(
@@ -62,6 +83,7 @@ cleanup() {
     )"
     # shellcheck disable=SC2086 # one id per word
     [ -z "$ids" ] || docker rmi -f $ids >/dev/null
+    [ "${#new_images[@]}" -eq 0 ] || docker rmi "${new_images[@]}" >/dev/null 2>&1
     rm -rf "$work" "$dwork" "$log"
 }
 trap cleanup EXIT
@@ -117,6 +139,8 @@ inside() { inside_as 0 "$@"; }
 
 echo "== firewall host tests on $image"
 
+# Before the first "devcontainer up", which pulls the images.
+track_images "$image" "$dind_image" busybox
 docker network create "$net" >/dev/null || exit 1
 mkdir -p "$work/.devcontainer"
 cp -r "$feature" "$work/.devcontainer/firewall"
@@ -302,9 +326,9 @@ echo "== docker-in-docker: inbound to nested containers"
 sub=10.231.231
 mkdir -p "$dwork/.devcontainer"
 cp -r "$feature" "$dwork/.devcontainer/firewall"
-jq -n --arg net "$dnet" --arg sub "$sub" '
+jq -n --arg image "$dind_image" --arg net "$dnet" --arg sub "$sub" '
     {
-        image: "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+        image: $image,
         runArgs: ["--network=\($net)", "--ip=\($sub).2"],
         features: {
             "ghcr.io/devcontainers/features/docker-in-docker:4": {},
@@ -316,7 +340,6 @@ if docker network create --subnet "$sub.0/24" "$dnet" >/dev/null &&
     pull_busybox &&
     devcontainer up --workspace-folder "$dwork" >"$log" 2>&1; then
     d="$(docker ps -q --filter "label=devcontainer.local_folder=$dwork")"
-    dvols="$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$d")"
     ok "dind: devcontainer up"
 else
     cat "$log"
