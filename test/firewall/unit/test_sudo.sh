@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Unit tests for the sudoers line matching and editing in src/firewall/lib.sh
+# (the parts that need no root and no sudo).
+set -u
+cd "$(dirname "$0")" || exit 1
+# shellcheck source=assert.sh
+. ./assert.sh
+# shellcheck source=../../../src/firewall/lib.sh
+. ../../../src/firewall/lib.sh
+
+pr() { fw_sudo_record_principals "$1" | tr '\n' ' '; }
+
+# --- fw_sudo_record_principals ---
+assert_eq 'vscode ' "$(pr 'vscode ALL=(root) NOPASSWD:ALL')" "plain rule"
+assert_eq 'vscode ' "$(pr '   vscode	ALL=(ALL) NOPASSWD: ALL')" "leading blanks, tab"
+assert_eq 'root vscode ' "$(pr 'root, vscode ALL=(ALL) NOPASSWD: ALL')" "user list with a space"
+assert_eq 'root vscode ' "$(pr 'root ,vscode ALL=(ALL) NOPASSWD: ALL')" "space before the comma"
+assert_eq 'root vscode ' "$(pr 'root,vscode ALL=(ALL) NOPASSWD: ALL')" "user list without space"
+assert_eq '%sudo ' "$(pr '%sudo ALL=(ALL:ALL) NOPASSWD: ALL')" "group rule"
+assert_eq '%#27 ' "$(pr '%#27 ALL=(ALL) NOPASSWD: ALL')" "gid rule"
+assert_eq '#1000 ' "$(pr '#1000 ALL=(ALL) NOPASSWD: ALL')" "uid rule"
+assert_eq 'ALL ' "$(pr 'ALL ALL=(ALL) NOPASSWD: ALL')" "ALL rule"
+assert_eq 'vscode ' "$(pr 'vscode ALL=(ALL) ALL, NOPASSWD: /bin/true')" "NOPASSWD on a later command"
+assert_eq 'vscode ' "$(pr 'Defaults:vscode !authenticate')" "Defaults !authenticate for a user"
+assert_eq 'vscode alice ' "$(pr 'Defaults:vscode, alice !authenticate')" "Defaults !authenticate for two users"
+assert_eq 'ALL ' "$(pr 'Defaults !authenticate')" "global Defaults !authenticate"
+assert_fails "comment" fw_sudo_record_principals '# vscode ALL=(ALL) NOPASSWD: ALL'
+assert_fails "blank" fw_sudo_record_principals '   '
+assert_fails "rule with password" fw_sudo_record_principals 'vscode ALL=(ALL) ALL'
+assert_fails "Defaults env_reset" fw_sudo_record_principals 'Defaults env_reset'
+assert_fails "Defaults:user other option" fw_sudo_record_principals 'Defaults:vscode timestamp_timeout=5'
+assert_fails "alias definition" fw_sudo_record_principals 'User_Alias ADMINS = vscode, alice'
+
+# --- fw_sudo_edit_file on a temp file, for the current user ---
+mk_tmp
+me="$(id -un)"
+f="$TMP/sudoers"
+cat >"$f" <<EOT
+# keep
+Defaults env_reset
+
+$me ALL=(root) NOPASSWD:ALL
+other ALL=(ALL) NOPASSWD: ALL
+root,\\
+  $me ALL=(ALL) \\
+  NOPASSWD: ALL
+alice, $me ALL=(ALL) NOPASSWD: ALL
+Defaults:$me !authenticate
+%nogroupmatch ALL=(ALL) NOPASSWD: ALL
+$me ALL=(ALL) ALL
+EOT
+out="$(fw_sudo_edit_file "$f" "$me")"
+assert_contains "$out" "lockSudo: disabled in $f for $me" "log names the principal"
+assert_contains "$out" "alice" "log names the other principal of a list"
+assert_contains "$out" "root" "log names root of the continued list"
+active="$(grep -v '^#' "$f" | grep -c NOPASSWD)"
+assert_eq "2" "$active" "only the unrelated NOPASSWD rules remain"
+assert_ok "other user kept" grep -q '^other ALL=(ALL) NOPASSWD: ALL' "$f"
+assert_ok "unmatched group kept" grep -q '^%nogroupmatch ALL' "$f"
+assert_ok "password rule kept" grep -q "^$me ALL=(ALL) ALL" "$f"
+assert_ok "blank line and comment kept" grep -q '^# keep' "$f"
+assert_fails "no active !authenticate" grep -q '^Defaults:.*!authenticate' "$f"
+assert_eq "0" "$(grep -c '^  ' "$f")" "continuation lines are commented too"
+# idempotent
+before="$(cat "$f")"
+out="$(fw_sudo_edit_file "$f" "$me")"
+assert_eq "$before" "$(cat "$f")" "second run changes nothing"
+assert_eq "" "$out" "second run logs nothing"
+
+# --- fw_password_is_empty <passwd entry> <shadow entry> ---
+pwent='u:x:1001:1001::/home/u:/bin/bash'
+assert_ok "empty shadow password (passwd -d)" fw_password_is_empty "$pwent" 'u::20425:0:99999:7:::'
+assert_ok "empty passwd password, no shadow" fw_password_is_empty 'u::1001:1001::/home/u:/bin/bash' ''
+assert_fails "locked (useradd default)" fw_password_is_empty "$pwent" 'u:!:20425:0:99999:7:::'
+assert_fails "locked hash (passwd -l)" fw_password_is_empty "$pwent" 'u:!$6$s$h:20425:0:99999:7:::'
+assert_fails "no password (*)" fw_password_is_empty "$pwent" 'u:*:20425:0:99999:7:::'
+assert_fails "password set" fw_password_is_empty "$pwent" 'u:$y$j9T$s$h:20425:0:99999:7:::'
+assert_fails "x without a shadow entry" fw_password_is_empty "$pwent" ''
+assert_fails "no passwd entry" fw_password_is_empty '' 'u::20425:0:99999:7:::'
+
+assert_done

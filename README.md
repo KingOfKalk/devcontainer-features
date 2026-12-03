@@ -9,6 +9,7 @@ A collection of my personal [devcontainer features](https://containers.dev/imple
 | Feature | Description | Releases | Changelog |
 |---------|-------------|----------|-----------|
 | [fastcrw](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/fastcrw/README.md) | fastCRW (`crw`) web scraper CLI with embedded MCP stdio server | [releases](https://github.com/KingOfKalk/devcontainer-features/releases?q=fastcrw-v&expanded=true) | [CHANGELOG](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/fastcrw/CHANGELOG.md) |
+| [firewall](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/firewall/README.md) | Egress and ingress firewall by IP, CIDR and domain (nftables, dnsmasq), a hard boundary for AI agents | [releases](https://github.com/KingOfKalk/devcontainer-features/releases?q=firewall-v&expanded=true) | [CHANGELOG](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/firewall/CHANGELOG.md) |
 | [gitlab-cli](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/gitlab-cli/README.md) | GitLab CLI (`glab`), telemetry off by default | [releases](https://github.com/KingOfKalk/devcontainer-features/releases?q=gitlab-cli-v&expanded=true) | [CHANGELOG](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/gitlab-cli/CHANGELOG.md) |
 | [home-persistence](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/home-persistence/README.md) | Persists selected directories and files in `~` across rebuilds (named volume per dev container) | [releases](https://github.com/KingOfKalk/devcontainer-features/releases?q=home-persistence-v&expanded=true) | [CHANGELOG](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/home-persistence/CHANGELOG.md) |
 | [lightpanda](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/lightpanda/README.md) | Lightpanda headless browser (CDP, fetch, MCP), telemetry off by default | [releases](https://github.com/KingOfKalk/devcontainer-features/releases?q=lightpanda-v&expanded=true) | [CHANGELOG](https://github.com/KingOfKalk/devcontainer-features/blob/main/src/lightpanda/CHANGELOG.md) |
@@ -31,7 +32,10 @@ Reference a feature in `devcontainer.json` by `ghcr.io/kingofkalk/devcontainer-f
       "files": "~/.claude.json"
     },
     "ghcr.io/devcontainers/features/docker-in-docker:4": {},
-    "ghcr.io/kingofkalk/devcontainer-features/openshell:1": {}
+    "ghcr.io/kingofkalk/devcontainer-features/openshell:1": {},
+    "ghcr.io/kingofkalk/devcontainer-features/firewall:1": {
+      "egressDeny": "example.com"
+    }
   }
 }
 ```

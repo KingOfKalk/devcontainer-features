@@ -1,0 +1,91 @@
+{
+  "lock_sudo_on": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {}
+    }
+  },
+  "lock_sudo_off": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {
+        "lockSudo": false
+      }
+    }
+  },
+  "egress_deny_domain": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {
+        "egressDeny": "example.com"
+      }
+    }
+  },
+  "egress_allow_only": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {
+        "egressPolicy": "deny",
+        "egressAllow": "npmjs.org"
+      }
+    }
+  },
+  "most_specific": {
+    "image": "ubuntu:24.04",
+    "features": {
+      "firewall": {
+        "egressDeny": "example.com, iana.org, 1.0.0.0/24, 1.1.1.1",
+        "egressAllow": "www.example.com, iana.org, 1.0.0.1, 1.1.1.1"
+      }
+    }
+  },
+  "egress_ip_rules": {
+    "image": "ubuntu:24.04",
+    "features": {
+      "firewall": {
+        "egressDeny": "1.1.1.1, 192.0.2.0/24, 2001:db8::/32",
+        "egressAllow": "192.0.2.7, 2001:db8:1::/48",
+        "ingressDeny": "198.51.100.0/24, 2001:db8:dead::/48",
+        "ingressAllow": "198.51.100.7, 2001:db8:dead::7"
+      }
+    }
+  },
+  "start_gate": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {
+        "egressDeny": "example.com"
+      }
+    },
+    "postStartCommand": "if [ -e /run/firewall.ready ]; then s=ready; else s=early; fi; if getent hosts example.com >/dev/null; then d=leaked; else d=blocked; fi; echo \"$s $d\" > /tmp/firewall-start-gate"
+  },
+  "localhost_open": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {
+        "egressPolicy": "deny",
+        "ingressPolicy": "deny"
+      }
+    }
+  },
+  "with_dind": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "ghcr.io/devcontainers/features/docker-in-docker:4": {},
+      "firewall": {
+        "egressDeny": "example.com"
+      }
+    }
+  },
+  "with_dind_deny": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "ghcr.io/devcontainers/features/docker-in-docker:4": {},
+      "firewall": {
+        "egressPolicy": "deny",
+        "egressAllow": "docker.io, docker.com, docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
+        "ingressPolicy": "deny"
+      }
+    }
+  }
+}
