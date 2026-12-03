@@ -1,0 +1,16 @@
+{
+  "lock_sudo_on": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {}
+    }
+  },
+  "lock_sudo_off": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "features": {
+      "firewall": {
+        "lockSudo": false
+      }
+    }
+  }
+}
