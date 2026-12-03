@@ -78,4 +78,31 @@ assert_fails "password set" fw_password_is_empty "$pwent" 'u:$y$j9T$s$h:20425:0:
 assert_fails "x without a shadow entry" fw_password_is_empty "$pwent" ''
 assert_fails "no passwd entry" fw_password_is_empty '' 'u::20425:0:99999:7:::'
 
+# The hash of an empty string counts as empty (sudo accepts it). Hashes made
+# here with perl's crypt, as the check itself uses it.
+mkhash() { perl -e 'print crypt($ARGV[0], $ARGV[1])' "$1" "$2"; }
+sh6="$(mkhash '' '$6$saltsalt$')"
+shy="$(mkhash '' '$y$j9T$saltsalt$')"
+sdes="$(mkhash '' 'ab')"
+assert_contains "$sh6" '$6$saltsalt$' "sha512crypt hash generated"
+assert_contains "$shy" '$y$j9T$saltsalt$' "yescrypt hash generated"
+assert_eq 13 "${#sdes}" "DES hash generated"
+assert_ok "hash of the empty string (\$6\$)" fw_password_is_empty "$pwent" "u:$sh6:20425:0:99999:7:::"
+assert_ok "hash of the empty string (yescrypt \$y\$)" fw_password_is_empty "$pwent" "u:$shy:20425:0:99999:7:::"
+assert_ok "hash of the empty string (DES)" fw_password_is_empty "$pwent" "u:$sdes:20425:0:99999:7:::"
+assert_ok "hash of the empty string in the passwd field" fw_password_is_empty "u:$sh6:1001:1001::/home/u:/bin/bash" ''
+assert_fails "hash of a non-empty password" fw_password_is_empty "$pwent" "u:$(mkhash secret '$6$saltsalt$'):20425:0:99999:7:::"
+assert_fails "hash of a non-empty password (yescrypt)" fw_password_is_empty "$pwent" "u:$(mkhash secret '$y$j9T$saltsalt$'):20425:0:99999:7:::"
+assert_fails "locked hash of the empty string (!\$6\$...)" fw_password_is_empty "$pwent" "u:!$sh6:20425:0:99999:7:::"
+assert_fails "unknown hash scheme" fw_password_is_empty "$pwent" 'u:$9$x$y:20425:0:99999:7:::'
+assert_fails "star-prefixed value (crypt's failure result)" fw_password_is_empty "$pwent" 'u:*0:20425:0:99999:7:::'
+assert_fails "star-prefixed hash of the empty string" fw_password_is_empty "$pwent" "u:*$sh6:20425:0:99999:7:::"
+# Without perl on PATH the hash check is skipped (not detected), with a note.
+mkdir "$TMP/noperl"
+no_perl() { local PATH="$TMP/noperl"; fw_password_is_empty "$@"; }
+assert_fails "no perl: hash of the empty string not detected" no_perl "$pwent" "u:$sh6:20425:0:99999:7:::"
+out="$(no_perl "$pwent" "u:$sh6:20425:0:99999:7:::" || true)"
+assert_contains "$out" "lockSudo: perl not found, cannot check whether the password of 'u' is the hash of an empty string" "no perl: log note"
+assert_ok "no perl: an empty field is still detected" no_perl "$pwent" 'u::20425:0:99999:7:::'
+
 assert_done
