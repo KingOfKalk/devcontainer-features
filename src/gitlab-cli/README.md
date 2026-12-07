@@ -24,7 +24,7 @@ Latest release:
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `version` | string | `1.133.0` | Release to install: `1.133.0`, `latest` or another version like `1.131.0`. A leading `v` is optional. |
+| `version` | string | `1.135.0` | Release to install: `1.135.0`, `latest` or another version like `1.131.0`. A leading `v` is optional. |
 | `telemetry` | boolean | `false` | Allow glab usage telemetry. When `false`, `GLAB_SEND_TELEMETRY=false` is set for every invocation unless you set the variable yourself. |
 
 - The default `version` is pinned to a tested upstream release and is updated through pull requests proposed automatically for new upstream releases. Set `"version": "latest"` to always get the newest release.
