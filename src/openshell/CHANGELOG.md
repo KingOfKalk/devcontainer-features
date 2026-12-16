@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.5](https://github.com/KingOfKalk/devcontainer-features/compare/openshell-v1.0.4...openshell-v1.0.5) (2026-12-16)
+
+
+### Bug Fixes
+
+* **openshell:** update OpenShell to 0.1.12 ([#97](https://github.com/KingOfKalk/devcontainer-features/issues/97)) ([b8b8fc8](https://github.com/KingOfKalk/devcontainer-features/commit/b8b8fc8945d89032d930ab6465f08ad7ae85d01c))
+
 ## [1.0.4](https://github.com/KingOfKalk/devcontainer-features/compare/openshell-v1.0.3...openshell-v1.0.4) (2026-12-12)
 
 
