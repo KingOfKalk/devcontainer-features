@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.3](https://github.com/KingOfKalk/devcontainer-features/compare/gitlab-cli-v1.0.2...gitlab-cli-v1.0.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **gitlab-cli:** update glab to 1.139.0 ([#98](https://github.com/KingOfKalk/devcontainer-features/issues/98)) ([dc77aef](https://github.com/KingOfKalk/devcontainer-features/commit/dc77aef4b0f6cf648244a182548d0f3f837c8be1))
+
 ## [1.0.2](https://github.com/KingOfKalk/devcontainer-features/compare/gitlab-cli-v1.0.1...gitlab-cli-v1.0.2) (2026-12-12)
 
 
