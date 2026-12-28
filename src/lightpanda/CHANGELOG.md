@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.6](https://github.com/KingOfKalk/devcontainer-features/compare/lightpanda-v1.1.5...lightpanda-v1.1.6) (2026-12-28)
+
+
+### Bug Fixes
+
+* **lightpanda:** update Lightpanda to 1.0.11 ([#116](https://github.com/KingOfKalk/devcontainer-features/issues/116)) ([322f218](https://github.com/KingOfKalk/devcontainer-features/commit/322f218cbccafb058bdf5f0201ec5d68e52a0241))
+
 ## [1.1.5](https://github.com/KingOfKalk/devcontainer-features/compare/lightpanda-v1.1.4...lightpanda-v1.1.5) (2026-12-23)
 
 
